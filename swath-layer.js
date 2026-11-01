@@ -1,0 +1,222 @@
+// A deck.gl 9.4 layer that draws one SWOT swath on its own curvilinear grid.
+//
+// The values go to the GPU as a float texture in the swath's index space
+// (line, pixel). The geometry is a triangle mesh whose vertices are the
+// granule's own latitude/longitude, every `stride` lines along-track and
+// every `colStride` pixels across (plus the last pixel). Each vertex also
+// carries its (pixel, line) texture coordinate, so the GPU stretches the
+// texture over the swath as it really lies on the Earth. Sampling is NEAREST: every screen pixel shows exactly
+// one original SWOT pixel. Nothing is resampled or averaged.
+import { Layer, project32 } from 'https://esm.sh/@deck.gl/core@9.4.0?deps=@luma.gl/core@9.4.2,@luma.gl/engine@9.4.2,@luma.gl/shadertools@9.4.2,@luma.gl/webgl@9.4.2'
+import { Model } from 'https://esm.sh/@luma.gl/engine@9.4.2?deps=@luma.gl/core@9.4.2,@luma.gl/shadertools@9.4.2'
+
+const BLOCK = 2048          // lines per texture + mesh (well under any GPU's texture limit)
+const NODATA = -1e30        // NaN stand-in: float textures don't carry NaN reliably
+
+const swathBlock = `\
+layout(std140) uniform swathUniforms {
+  vec2 clim;
+  float lonShift;
+} swath;
+`
+const swathUniforms = {
+  name: 'swath',
+  vs: swathBlock,
+  fs: swathBlock,
+  uniformTypes: { clim: 'vec2<f32>', lonShift: 'f32' },
+}
+
+// project_position_to_clipspace is deck.gl's projection: it handles both
+// Web Mercator and the globe, so this shader never needs to know which.
+const vs = `#version 300 es
+#define SHADER_NAME swath-vertex-shader
+in vec2 positions;
+in vec2 texCoords;
+out vec2 vUV;
+void main(void) {
+  vec3 p = vec3(positions.x + swath.lonShift, positions.y, 0.0);
+  gl_Position = project_position_to_clipspace(p, vec3(0.0), vec3(0.0));
+  vUV = texCoords;
+}
+`
+const fs = `#version 300 es
+#define SHADER_NAME swath-fragment-shader
+precision highp float;
+uniform sampler2D dataTexture;
+uniform sampler2D cmapTexture;
+in vec2 vUV;
+out vec4 fragColor;
+void main(void) {
+  float v = texture(dataTexture, vUV).r;
+  if (v < -1.0e29) discard;
+  float t = clamp((v - swath.clim.x) / (swath.clim.y - swath.clim.x), 0.0, 1.0);
+  vec4 c = texture(cmapTexture, vec2(t, 0.5));
+  fragColor = vec4(c.rgb, c.a * layer.opacity);
+}
+`
+
+export class SwathLayer extends Layer {
+  static layerName = 'SwathLayer'
+  // Triangles are wound counter-clockwise in lon/lat (see buildBlocks), so
+  // they face the camera in Mercator and on the near side of the globe, and
+  // back-face culling hides the half of the swath behind the globe. Depth
+  // testing is off: the swath lies exactly on MapLibre's globe surface and
+  // would lose the depth comparison to it in patches.
+  static defaultProps = {
+    blocks: [], clim: [-0.3, 0.3], cmap: ['#000000', '#ffffff'], lonShift: 0,
+    parameters: { cullMode: 'back', depthCompare: 'always' },
+  }
+
+  getShaders() {
+    return super.getShaders({ vs, fs, modules: [project32, swathUniforms] })
+  }
+
+  initializeState() { this.setState({ parts: [], cmapTexture: null }) }
+
+  // deck.gl only sends the camera (project uniforms) to models listed here.
+  // Leave one out and it draws nowhere, with no error.
+  getModels() { return this.state.parts.map((p) => p.model) }
+
+  updateState({ props, oldProps }) {
+    const device = this.context.device
+    if (props.blocks !== oldProps.blocks) {
+      this._release()
+      this.setState({ parts: props.blocks.map((b) => this._upload(b)) })
+    }
+    if (!this.state.cmapTexture || props.cmap !== oldProps.cmap) {
+      this.state.cmapTexture?.destroy()
+      const rgba = new Uint8Array(props.cmap.length * 4)
+      props.cmap.forEach((h, i) => {
+        rgba.set([1, 3, 5].map((k) => parseInt(h.slice(k, k + 2), 16)), i * 4)
+        rgba[i * 4 + 3] = 255
+      })
+      this.setState({ cmapTexture: device.createTexture({
+        data: rgba, width: props.cmap.length, height: 1, format: 'rgba8unorm',
+        sampler: { minFilter: 'linear', magFilter: 'linear',
+                   addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' },
+      }) })
+    }
+  }
+
+  _upload(b) {
+    const device = this.context.device
+    const dataTexture = device.createTexture({
+      data: b.values, width: b.nx, height: b.ny, format: 'r32float',
+      sampler: { minFilter: 'nearest', magFilter: 'nearest',
+                 addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' },
+    })
+    const buffers = [
+      device.createBuffer({ usage: 0x0020, data: b.positions }),   // Buffer.VERTEX
+      device.createBuffer({ usage: 0x0020, data: b.texCoords }),
+      device.createBuffer({ usage: 0x0010, data: b.indices }),     // Buffer.INDEX
+    ]
+    const model = new Model(device, {
+      ...this.getShaders(),
+      id: `${this.props.id}-${b.r0}`,
+      attributes: { positions: buffers[0], texCoords: buffers[1] },
+      bufferLayout: [
+        { name: 'positions', format: 'float32x2' },
+        { name: 'texCoords', format: 'float32x2' },
+      ],
+      indexBuffer: buffers[2],
+      topology: 'triangle-list',
+      vertexCount: b.indices.length,
+    })
+    return { model, dataTexture, buffers }
+  }
+
+  draw() {
+    const { clim, lonShift } = this.props
+    const { cmapTexture } = this.state
+    for (const { model, dataTexture } of this.state.parts) {
+      model.shaderInputs.setProps({ swath: { clim, lonShift, dataTexture, cmapTexture } })
+      model.draw(this.context.renderPass)
+    }
+  }
+
+  _release() {
+    for (const { model, dataTexture, buffers } of this.state.parts) {
+      model.destroy()
+      dataTexture.destroy()
+      buffers.forEach((x) => x.destroy())
+    }
+  }
+
+  finalizeState(context) {
+    this._release()
+    this.state.cmapTexture?.destroy()
+    super.finalizeState(context)
+  }
+}
+
+// values + lat/lon (all ny*nx, row-major by line) -> blocks for SwathLayer.
+// The mesh only fixes where the texture lies; every texel is still one SWOT
+// pixel. With 519 pixels across, a vertex every pixel would be ~11M vertices
+// per pass, so tie points go every `colStride` pixels (1 km at 4); the
+// geometry is smooth at that scale.
+// Each block's texture holds lines [r0, r1] inclusive, one line of overlap
+// with the next block, so the meshes meet edge to edge with no seam.
+// Texture coordinates and triangle indices depend only on the block's shape,
+// so they're built once and shared between passes.
+const shared = new Map()
+export function buildBlocks(values, lat, lon, ny, nx, { stride = 4, colStride = 1 } = {}) {
+  const cols = []
+  for (let c = 0; c < nx - 1; c += colStride) cols.push(c)
+  cols.push(nx - 1)
+  const nc = cols.length
+  const blocks = []
+  for (let r0 = 0; r0 < ny - 1; r0 += BLOCK) {
+    const r1 = Math.min(r0 + BLOCK, ny - 1)
+    const h = r1 - r0 + 1
+    const tex = new Float32Array(h * nx)
+    for (let k = 0; k < h * nx; k++) {
+      const v = values[r0 * nx + k]
+      tex[k] = Number.isFinite(v) ? v : NODATA
+    }
+    const rows = []
+    for (let r = r0; r < r1; r += stride) rows.push(r)
+    rows.push(r1)
+    const positions = new Float32Array(rows.length * nc * 2)
+    let o = 0
+    for (const r of rows) {
+      for (const c of cols) {
+        positions[o] = lon[r * nx + c]
+        positions[o + 1] = lat[r * nx + c]
+        o += 2
+      }
+    }
+    // Ascending and descending passes run their lines in opposite directions,
+    // which flips the winding. Check it on the block's middle quad (a, b one
+    // pixel apart, c one tie-point row on) and pick the order that is
+    // counter-clockwise in lon/lat.
+    const mi = Math.floor((rows.length - 1) / 2) * nc + Math.floor((nc - 1) / 2)
+    const P = (k) => [positions[2 * k], positions[2 * k + 1]]
+    const [pa, pb, pc] = [P(mi), P(mi + 1), P(mi + nc)]
+    const ccw = (pc[0] - pa[0]) * (pb[1] - pa[1]) - (pc[1] - pa[1]) * (pb[0] - pa[0]) > 0
+
+    const key = `${nx}:${h}:${stride}:${colStride}:${ccw}`
+    if (!shared.has(key)) {
+      const texCoords = new Float32Array(rows.length * nc * 2)
+      let t = 0
+      for (const r of rows) {
+        for (const c of cols) {
+          texCoords[t] = (c + 0.5) / nx          // +0.5: the centre of the pixel
+          texCoords[t + 1] = (r - r0 + 0.5) / h
+          t += 2
+        }
+      }
+      const indices = new Uint32Array((rows.length - 1) * (nc - 1) * 6)
+      let q = 0
+      for (let i = 0; i < rows.length - 1; i++) {
+        for (let j = 0; j < nc - 1; j++) {
+          const a = i * nc + j, b = a + 1, c = a + nc, d = c + 1
+          indices.set(ccw ? [a, c, b, b, c, d] : [a, b, c, b, d, c], q)
+          q += 6
+        }
+      }
+      shared.set(key, { texCoords, indices })
+    }
+    blocks.push({ r0, nx, ny: h, values: tex, positions, ...shared.get(key) })
+  }
+  return blocks
+}

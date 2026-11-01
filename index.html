@@ -1,0 +1,1662 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>SWOT L3 250 m Viewer</title>
+<!-- esm.sh (same origin as the JS imports below); unpkg trips Edge Tracking Prevention -->
+<link href="https://esm.sh/maplibre-gl@5.24.0/dist/maplibre-gl.css" rel="stylesheet" />
+<style>
+  body { margin: 0; font-family: monospace; }
+  #map { position: absolute; inset: 0; }
+  /* star field shown in globe space (canvas is transparent outside the sphere) */
+  /* globe view: black space; the stars are drawn by stars.js */
+  #map.globe-space { background-color: #05060d; }
+  #panel {
+    position: absolute; top: 10px; left: 10px; z-index: 10;
+    background: rgba(0,0,0,.75); color: #eee; padding: 10px 12px;
+    border-radius: 6px; font-size: 12px; width: 260px;
+    max-height: calc(100vh - 40px); overflow-y: auto;
+  }
+  #panel label { display: block; margin-top: 8px; }
+  #panel input, #panel select { width: 100%; box-sizing: border-box; }
+  #panel input[type=checkbox] { width: auto; margin: 0 4px 0 0; vertical-align: -2px; }
+  #panel .row { display: flex; gap: 6px; }
+  #panel .row label { flex: 1; }
+  #readout { margin-top: 8px; color: #9fd; min-height: 1em; white-space: pre-wrap; }
+  #meta { margin-top: 6px; color: #aaa; min-height: 1em; white-space: pre-wrap; }
+  #meta:empty { display: none; }
+  #panel.hidden { display: none; }
+  .phead { display: flex; justify-content: space-between; align-items: center; }
+  #hidepanel, #showpanel {
+    font: inherit; cursor: pointer; color: #eee; border: 1px solid #555; border-radius: 4px;
+    background: #222; line-height: 1;
+  }
+  #hidepanel { padding: 2px 7px; font-size: 14px; }
+  #showpanel {
+    position: absolute; top: 10px; left: 10px; z-index: 10; padding: 7px 10px; font-size: 16px;
+    background: rgba(0,0,0,.75); border-color: transparent;
+  }
+  #perf { margin-top: 8px; color: #fc6; white-space: pre-wrap; }
+  #panel fieldset { border: 1px solid #444; border-radius: 4px; margin: 10px 0 0; padding: 4px 8px 8px; }
+  #panel label.dlv { margin-top: 3px; }
+  #datatab input[type=date] { color-scheme: dark; }
+  #dl-status { color: #9fd; font-size: 11px; margin-top: 6px; white-space: pre-wrap; }
+  .tabs { display: flex; gap: 4px; margin-top: 8px; }
+  #dl-pass { margin-top: 8px; color: #fc6; white-space: pre-wrap; }
+  #dl-area { margin-top: 4px; color: #ccc; white-space: pre-wrap; }
+  #dl-area:empty { display: none; }
+  #dl-cyc-note { margin-top: 4px; color: #ccc; white-space: pre-wrap; }
+  #dl-cyc-note:empty { display: none; }
+  #dl-mpass-row[hidden] { display: none; }
+  #panel label.aoirow { margin-top: 10px; font-weight: bold; }
+  #panel label.check input { margin: 0 6px 0 0; }
+  .dlbtn {
+    display: block; width: 100%; margin-top: 10px; padding: 7px 0; font: inherit; font-weight: bold;
+    cursor: pointer;
+    background: #d32f2f; color: #fff; border: 1px solid #b71c1c; border-radius: 4px;
+  }
+  .dlbtn:hover:not(:disabled) { background: #e53935; }
+  .dlbtn:disabled { opacity: .45; cursor: default; }
+  /* the area of interest: dashed box, shaded outside (as Worldview's crop box) */
+  #aoi {
+    position: absolute; z-index: 5; box-sizing: border-box; cursor: move; touch-action: none;
+    border: 1px dashed #fff; box-shadow: 0 0 0 100vmax rgba(0,0,0,.45);
+  }
+  #aoi[hidden] { display: none; }
+  #aoi i { position: absolute; width: 10px; height: 10px; background: #fff; border: 1px solid #333; }
+  #aoi i[data-corner=nw] { left: -6px; top: -6px; cursor: nwse-resize; }
+  #aoi i[data-corner=ne] { right: -6px; top: -6px; cursor: nesw-resize; }
+  #aoi i[data-corner=sw] { left: -6px; bottom: -6px; cursor: nesw-resize; }
+  #aoi i[data-corner=se] { right: -6px; bottom: -6px; cursor: nwse-resize; }
+  .aoi-label { position: absolute; white-space: nowrap; color: #fff; font-size: 11px; text-shadow: 0 0 3px #000; }
+  #aoi-tr { right: 0; top: -18px; }
+  #aoi-bl { left: 0; bottom: -18px; }
+  #projrow { margin-top: 4px; }
+  .projbtn {
+    flex: 1; padding: 4px 0; font: inherit; font-size: 12px; cursor: pointer;
+    background: #222; color: #ccc; border: 1px solid #555; border-radius: 4px;
+  }
+  .projbtn.active { background: #2563eb; color: #fff; border-color: #2563eb; }
+  #cbar { position: relative; height: 26px; margin-top: 6px; }
+  #cbar-grad {
+    position: absolute; left: 0; right: 0; top: 8px; height: 10px;
+    border: 1px solid #555; border-radius: 3px;
+  }
+  .cbar-range {
+    position: absolute; left: 0; top: 0; width: 100%; height: 26px; margin: 0;
+    background: none; pointer-events: none; -webkit-appearance: none; appearance: none;
+  }
+  .cbar-range::-webkit-slider-runnable-track { background: none; border: none; }
+  .cbar-range::-moz-range-track { background: none; border: none; }
+  .cbar-range::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none; pointer-events: auto; margin-top: 5px;
+    width: 15px; height: 15px; border-radius: 50%; background: #60a5fa;
+    border: 2px solid #1e293b; cursor: pointer;
+  }
+  .cbar-range::-moz-range-thumb {
+    pointer-events: auto; width: 15px; height: 15px; border-radius: 50%;
+    background: #60a5fa; border: 2px solid #1e293b; cursor: pointer;
+  }
+  #cbar-labels { display: flex; justify-content: space-between; color: #ccc; font-size: 11px; }
+  /* ruler: two clicks, great-circle line and its length in km */
+  #ruler-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; }
+  #ruler-svg text { font: bold 13px monospace; fill: #fff; paint-order: stroke; stroke: #000; stroke-width: 3px; }
+  .maplibregl-ctrl button.ruler-btn.active { background: #2563eb; }
+  .maplibregl-ctrl button.ruler-btn.active svg { stroke: #fff; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<svg id="ruler-svg"></svg>
+<div id="aoi" hidden>
+  <span id="aoi-tr" class="aoi-label"></span><span id="aoi-bl" class="aoi-label"></span>
+  <i data-corner="nw"></i><i data-corner="ne"></i><i data-corner="sw"></i><i data-corner="se"></i>
+</div>
+<button type="button" id="showpanel" title="Show the panel" hidden>&#9776;</button>
+<div id="panel">
+  <div class="phead"><b>SWOT L3 Unsmoothed 250 m</b>
+    <button type="button" id="hidepanel" title="Hide the panel">&lsaquo;</button></div>
+  <div class="tabs">
+    <button type="button" id="tab-view" class="projbtn active">View</button>
+    <button type="button" id="tab-data" class="projbtn">Data</button>
+  </div>
+  <div id="viewtab">
+  <div id="meta">loading pass list…</div>
+  <label>variable
+    <select id="varsel"></select>
+  </label>
+  <label id="flowrow"><input type="checkbox" id="flow" />geostrophic current on top</label>
+  <label>view
+    <select id="viewsel">
+      <option value="pass">Single pass (native swath)</option>
+      <option value="_cyc_asc">Ascending (cycle composite)</option>
+      <option value="_cyc_desc">Descending (cycle composite)</option>
+      <option value="_both_desc">All passes (descending on top)</option>
+      <option value="_both_asc">All passes (ascending on top)</option>
+      <option value="1day">1 day of passes (native swaths)</option>
+      <option value="3day">3 days of passes (native swaths)</option>
+    </select>
+  </label>
+  <div class="row">
+    <label>cycle
+      <select id="cyclesel"></select>
+    </label>
+    <label>pass
+      <select id="passsel"></select>
+    </label>
+  </div>
+  <label id="passrow">step through passes (arrow keys)
+    <input id="passslider" type="range" min="0" max="0" step="1" value="0" />
+    <span id="passval"></span>
+  </label>
+  <label id="dayrow" style="display:none"><span id="daylabel">day</span> (arrow keys) <span id="dayval"></span>
+    <input id="day" type="range" min="0" max="0" step="1" value="0" />
+  </label>
+  <label>basemap
+    <select id="basemap">
+      <option value="bluemarble">Blue Marble (NASA GIBS)</option>
+      <option value="ofm">dark (OpenFreeMap)</option>
+      <option value="gebco">GEBCO bathymetry</option>
+      <option value="esri">ESRI Ocean (labels)</option>
+    </select>
+  </label>
+  <label>projection
+    <div class="row" id="projrow">
+      <button type="button" id="proj-mercator" class="projbtn active">Mercator</button>
+      <button type="button" id="proj-globe" class="projbtn">Globe</button>
+    </div>
+  </label>
+  <label>colormap
+    <select id="cmap"></select>
+  </label>
+  <div class="row">
+    <label>min <input id="cmin" type="number" step="0.05" /></label>
+    <label>max <input id="cmax" type="number" step="0.05" /></label>
+  </div>
+  <div id="cbar">
+    <div id="cbar-grad"></div>
+    <input id="cminslider" type="range" class="cbar-range" />
+    <input id="cmaxslider" type="range" class="cbar-range" />
+  </div>
+  <div id="cbar-labels"><span id="cbar-lo"></span><span id="cbar-name"></span><span id="cbar-hi"></span></div>
+  <label>opacity <span id="opval">100%</span>
+    <input id="opacity" type="range" min="0" max="1" step="0.05" value="1" />
+  </label>
+  <label>marker (lat, lon)
+    <div class="row">
+      <input id="mklat" type="number" step="any" placeholder="lat" />
+      <input id="mklon" type="number" step="any" placeholder="lon" />
+    </div>
+    <div class="row" style="margin-top:4px">
+      <button type="button" id="mkset" class="projbtn">show marker</button>
+      <button type="button" id="mkclear" class="projbtn">clear</button>
+    </div>
+  </label>
+  <div id="perf"></div>
+  <div id="readout">click swath for value</div>
+  </div>
+  <div id="datatab" hidden>
+    <div id="dl-pass"></div>
+    <label class="check aoirow"><input type="checkbox" id="dl-aoi" />Set area of interest</label>
+    <div id="dl-coords" hidden>
+      <div class="row">
+        <label>south <input id="dl-s" type="number" step="0.01" min="-90" max="90" /></label>
+        <label>north <input id="dl-n" type="number" step="0.01" min="-90" max="90" /></label>
+      </div>
+      <div class="row">
+        <label>west <input id="dl-w" type="number" step="0.01" min="-180" max="180" /></label>
+        <label>east <input id="dl-e" type="number" step="0.01" min="-180" max="180" /></label>
+      </div>
+    </div>
+    <div id="dl-area"></div>
+    <label class="check aoirow" id="dl-mpass-row" hidden><input type="checkbox" id="dl-mpass" />Multiple passes</label>
+    <label class="check aoirow"><input type="checkbox" id="dl-multi" />Multiple cycles</label>
+    <div id="dl-cycles" hidden>
+      <div class="row">
+        <label>from cycle <input id="dl-c0" type="number" step="1" /></label>
+        <label>to cycle <input id="dl-c1" type="number" step="1" /></label>
+      </div>
+    </div>
+    <div id="dl-cyc-note"></div>
+    <label>variables</label>
+    <div id="dl-vars"></div>
+    <button type="button" id="dl-go" class="dlbtn">Download</button>
+    <div id="dl-status"></div>
+  </div>
+</div>
+<script>
+// hide / show the panel; the choice is remembered in this browser only
+{
+  const panel = document.getElementById('panel'), show = document.getElementById('showpanel')
+  const set = (hidden) => {
+    panel.classList.toggle('hidden', hidden)
+    show.hidden = !hidden
+    try { localStorage.setItem('panelHidden', hidden ? '1' : '') } catch {}
+  }
+  let hidden = false
+  try { hidden = localStorage.getItem('panelHidden') === '1' } catch {}
+  set(hidden)
+  document.getElementById('hidepanel').onclick = () => set(true)
+  show.onclick = () => set(false)
+}
+</script>
+<script type="module">
+import maplibregl from 'https://esm.sh/maplibre-gl@5.24.0'
+import { MapboxOverlay } from 'https://esm.sh/@deck.gl/mapbox@9.4.0?deps=@deck.gl/core@9.4.0,@luma.gl/core@9.4.2,@luma.gl/engine@9.4.2,@luma.gl/shadertools@9.4.2,@luma.gl/webgl@9.4.2'
+import * as zarr from 'https://esm.sh/zarrita@0.7.5'      // same version zarr-layer loads
+import { IcechunkStore } from 'https://esm.sh/icechunk-js@0.6.0'
+import { writeNetCDF } from './netcdf3.js'
+import { ZarrLayer } from 'https://esm.sh/@carbonplan/zarr-layer@0.6.0'
+import { SwathLayer, buildBlocks } from './swath-layer.js'
+import { CurrentOverlay, SwathField, MultiField, CompositeField, makeLut } from './currents.js'
+import { StarBackground } from './stars.js'
+
+const COLORMAPS = {
+  RdBu_r:  ['#053061','#2166ac','#4393c3','#92c5de','#d1e5f0','#f7f7f7',
+            '#fddbc7','#f4a582','#d6604d','#b2182b','#67001f'],
+  Blues:   ['#f7fbff','#deebf7','#c6dbef','#9ecae1','#6baed6','#4292c6',
+            '#2171b5','#08519c','#08306b'],
+  coolwarm:['#3b4cc0','#6688ee','#88bbff','#bbddff','#f7f7f7','#ffccbb',
+            '#ff8866','#ee4433','#b40426'],
+  thermal: ['#042333','#1c3577','#4b3f8f','#79408e','#a24784','#c65a6f',
+            '#e17754','#f29d3a','#f6c831','#e8fa5b'],
+  viridis: ['#440154','#482878','#3e4989','#31688e','#26828e','#1f9e89',
+            '#35b779','#6ece58','#b5de2b','#fde725'],
+  turbo:   ['#30123b','#4145ab','#4675ed','#39a2fc','#1bcfd4','#24eca6',
+            '#61fc6c','#a4fc3b','#d1e834','#f3c63a','#fe9b2d','#f36315',
+            '#d93806','#b11901','#7a0402'],
+  greys:   ['#000000','#ffffff'],
+  // the Windy-style current-speed ramp of zarr-leaflet-viewers' currents layer
+  speed:   ['#283078','#344ca0','#3c78be','#46a8be','#58be96','#82cd5f',
+            '#cdd750','#e6a546','#de5f46','#be4696','#ebdcf0'],
+}
+
+// What the viewer can draw. Every value is the stored NetCDF value; ADT is
+// the sum the file's own mdt comment gives (adt = ssha + mdt).
+const VARS = {
+  ssha_unfiltered: { label: 'SSHA', src: ['ssha_unfiltered'], clim: [-0.3, 0.3], cmap: 'RdBu_r', range: [-1, 1], step: 0.01, units: 'm' },
+  adt:             { label: 'ADT', src: ['ssha_unfiltered', 'mdt'], clim: [-1.5, 1.5], cmap: 'turbo', range: [-2, 2], step: 0.05, units: 'm' },
+  sigma0:          { label: 'sigma0', src: ['sigma0'], clim: [5, 30], cmap: 'greys', range: [0, 60], step: 1, units: '' },
+  // AVISO's HRET22 model, already removed from SSHA; stored from cycle 55 on
+  internal_tide:   { label: 'Internal tide (HRET22)', src: ['internal_tide'], clim: [-0.01, 0.01], cmap: 'RdBu_r', range: [-0.05, 0.05], step: 0.002, units: 'm',
+                     since: 55 },
+  // absolute geostrophic velocity (from ssha_filtered + the MDT's mean
+  // currents), drawn together: colour = speed, particles = direction
+  current:         { label: 'Geostrophic current (ugos, vgos)', src: ['ugos_filtered', 'vgos_filtered'], vector: true, bar: 'current speed',
+                     clim: [0, 1.5], cmap: 'speed', range: [0, 3], step: 0.05, units: 'm/s' },
+}
+const VEL = ['ugos_filtered', 'vgos_filtered']
+// u, v (m/s) -> readout lines; direction is where the water flows towards
+const currentText = (u, v) => Number.isFinite(u) && Number.isFinite(v)
+  ? `current ${Math.hypot(u, v).toFixed(3)} m/s toward ${((90 - Math.atan2(v, u) * 180 / Math.PI + 360) % 360).toFixed(0)}°\n` +
+    `u ${u.toFixed(3)}  v ${v.toFixed(3)} m/s\n`
+  : 'current no data\n'
+
+const params = new URLSearchParams(location.search)
+const el = (id) => document.getElementById(id)
+
+// ---------- the store ----------
+// An Icechunk repo (read through icechunk-js, tip of branch main):
+// <var>[pass, cycle, line, pixel], index = the real pass and cycle number,
+// one shard per pass, 4000-line inner chunks. num_lines[pass, cycle] > 0
+// marks a slot that holds a pass.
+// Default: the S3 repos through CloudFront; served locally (tools/serve.py),
+// the repos in data/. ?store= / ?comp= override either.
+const LOCAL = ['localhost', '127.0.0.1'].includes(location.hostname)
+const S3 = 'https://d1ef9node0gwi2.cloudfront.net/zarr/SWOT_L3_LR_SSH_Unsmoothed_v3/'
+const STORE = params.get('store') ??
+  (LOCAL ? new URL('data/l3_unsm_swath.icechunk', location.href).href : S3 + 'swath.icechunk')
+// cycle composites: a GeoZarr multiscale pyramid on the 0.0025 deg grid
+// (build_composite.py), <var>_cyc_asc|_cyc_desc[cycle, lat, lon] per level
+const COMP = params.get('comp') ??
+  (LOCAL ? new URL('data/l3_unsm_composite.icechunk', location.href).href : S3 + 'composite.icechunk')
+const COMP_RES = 0.0025
+const NX = 519, CHUNK = 4000
+
+const root = zarr.root(await IcechunkStore.open(STORE))
+const arrays = new Map()
+const arr = (name) => {
+  if (!arrays.has(name)) arrays.set(name, zarr.open.v3(root.resolve(name), { kind: 'array' }))
+  return arrays.get(name)
+}
+// the pass index: small (pass, cycle) arrays, one chunk each
+const TEMPORALITY = ['', 'reproc', 'forward']
+const PASSES = await (async () => {
+  const [nl, ts, tp] = await Promise.all(['num_lines', 'time_start', 'temporality']
+    .map(async (k) => zarr.get(await arr(k))))
+  const [np_, nc] = nl.shape, out = []
+  for (let p = 0; p < np_; p++) {
+    for (let c = 0; c < nc; c++) {
+      const i = p * nc + c
+      if (nl.data[i] > 0) out.push({ pass: p, cycle: c, num_lines: nl.data[i],
+                                     time_start: ts.data[i], temporality: TEMPORALITY[tp.data[i]] })
+    }
+  }
+  return out.sort((a, b) => a.time_start - b.time_start)
+})()
+const key = (p) => `${p.cycle}:${p.pass}`
+const BY_KEY = new Map(PASSES.map((p) => [key(p), p]))
+const byCycle = new Map()
+for (const p of PASSES) {
+  if (!byCycle.has(p.cycle)) byCycle.set(p.cycle, [])
+  byCycle.get(p.cycle).push(p)
+}
+// time is seconds since 2000-01-01 (the file's units)
+const EPOCH = Date.UTC(2000, 0, 1)
+const fmt = (s) => new Date(EPOCH + s * 1000).toISOString().slice(0, 19).replace('T', ' ')
+
+// packed int -> float, fill -> NaN, using the attributes copied from the NetCDF
+function unpack(a, chunk) {
+  const s = a.attrs.scale_factor ?? 1, fill = a.attrs._FillValue
+  const raw = chunk.data, out = new Float32Array(raw.length)
+  for (let i = 0; i < raw.length; i++) out[i] = raw[i] === fill ? NaN : raw[i] * s
+  return out
+}
+
+// ---------- map ----------
+// MapLibre has no built-in basemaps: every option is an external tile service.
+// OpenFreeMap dark is a full vector style merged into ours; if the fetch fails
+// the option just shows nothing.
+const OFM = await fetch('https://tiles.openfreemap.org/styles/dark').then((r) => r.json()).catch(() => null)
+const ofmLayers = (OFM?.layers ?? []).map((l) => ({ ...l, layout: { ...(l.layout || {}), visibility: 'none' } }))
+const BASEMAPS = {
+  bluemarble: ['bm-bluemarble'],
+  ofm: ofmLayers.map((l) => l.id),
+  gebco: ['bm-gebco'],
+  esri: ['bm-esri-base', 'bm-esri-ref'],
+}
+const map = new maplibregl.Map({
+  container: 'map',
+  style: {
+    version: 8,
+    ...(OFM ? { glyphs: OFM.glyphs, sprite: OFM.sprite } : {}),
+    sources: {
+      ...(OFM?.sources ?? {}),
+      bluemarble: {
+        type: 'raster',
+        tiles: ['https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/BlueMarble_ShadedRelief_Bathymetry/default/GoogleMapsCompatible_Level8/{z}/{y}/{x}.jpg'],
+        tileSize: 256, maxzoom: 8, attribution: 'NASA GIBS',
+      },
+      gebco: {
+        type: 'raster',
+        tiles: ['https://wms.gebco.net/mapserv?request=getmap&service=wms&crs=EPSG:3857&format=image/jpeg&layers=GEBCO_LATEST&width=256&height=256&version=1.3.0&BBOX={bbox-epsg-3857}'],
+        tileSize: 256, attribution: 'GEBCO Compilation Group',
+      },
+      'esri-ocean-base': {
+        type: 'raster',
+        tiles: ['https://services.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Base/MapServer/tile/{z}/{y}/{x}'],
+        tileSize: 256, maxzoom: 13,
+        attribution: 'Esri, GEBCO, NOAA, National Geographic, Garmin, HERE, and others',
+      },
+      'esri-ocean-ref': {
+        type: 'raster',
+        tiles: ['https://services.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Reference/MapServer/tile/{z}/{y}/{x}'],
+        tileSize: 256, maxzoom: 13, attribution: 'Esri',
+      },
+    },
+    layers: [
+      // under every basemap: a tile that has not arrived yet shows as dark
+      // ocean (Blue Marble's deep-water colour), not as a white square.
+      // Flat map only: on the globe it is one more whole-sphere pass every
+      // frame (~15% of the frame at 2x pixels), so setProjection hides it
+      { id: 'bg', type: 'background', paint: { 'background-color': '#0a1838' } },
+      { id: 'bm-bluemarble', type: 'raster', source: 'bluemarble' },
+      ...ofmLayers,
+      { id: 'bm-gebco', type: 'raster', source: 'gebco', layout: { visibility: 'none' } },
+      { id: 'bm-esri-base', type: 'raster', source: 'esri-ocean-base', layout: { visibility: 'none' } },
+      { id: 'bm-esri-ref', type: 'raster', source: 'esri-ocean-ref', layout: { visibility: 'none' } },
+    ],
+  },
+  center: [parseFloat(params.get('lon') ?? 0), parseFloat(params.get('lat') ?? 0)],
+  zoom: parseFloat(params.get('zoom') ?? 1.5),
+})
+// interleaved: deck.gl draws inside MapLibre's own WebGL context, so the
+// swath shares MapLibre's camera and projection (including the globe)
+// Only attached in single-pass view: an attached overlay hooks into every
+// map frame even with no layers, which composite mode doesn't need.
+let overlay = null
+function attachDeck() {
+  if (overlay) return
+  overlay = new MapboxOverlay({ interleaved: true, layers: [] })
+  map.addControl(overlay)
+}
+function detachDeck() {
+  if (!overlay) return
+  map.removeControl(overlay)          // finalizes it; a fresh one is made on return
+  overlay = null
+}
+await new Promise((r) => map.on('load', r))
+// real stars behind the globe (Yale Bright Star Catalogue), globe view only
+const stars = new StarBackground(map, new URL('stars.bin', import.meta.url).href)
+
+// ---------- controls ----------
+const cycleSel = el('cyclesel'), passSel = el('passsel'), varSel = el('varsel')
+const cmapSel = el('cmap'), cmin = el('cmin'), cmax = el('cmax')
+const cminS = el('cminslider'), cmaxS = el('cmaxslider')
+for (const c of byCycle.keys()) cycleSel.add(new Option(String(c), c))
+for (const name of Object.keys(COLORMAPS)) cmapSel.add(new Option(name, name))
+for (const [k, v] of Object.entries(VARS)) varSel.add(new Option(v.label, k))
+varSel.value = VARS[params.get('var')] ? params.get('var') : 'ssha_unfiltered'
+// the current's particles over another variable (no speed colours then)
+const flowBox = el('flow')
+flowBox.checked = params.get('flow') === '1'
+const flowOn = () => !!VARS[varSel.value].vector || flowBox.checked
+const showFlowRow = () => { el('flowrow').style.display = VARS[varSel.value].vector ? 'none' : '' }
+let opacity = 1
+
+function applyVarDefaults() {
+  const v = VARS[varSel.value]
+  cmapSel.value = v.cmap
+  cmin.value = v.clim[0]; cmax.value = v.clim[1]
+  for (const s of [cminS, cmaxS, cmin, cmax]) { s.min = v.range[0]; s.max = v.range[1]; s.step = v.step }
+  el('cbar-name').textContent = `${v.bar ?? v.label}${v.units ? ` (${v.units})` : ''}`
+  cbar()
+}
+
+const projMerc = el('proj-mercator'), projGlobe = el('proj-globe')
+let curProj = params.get('proj') === 'globe' ? 'globe' : 'mercator'
+function setProjection(type) {
+  curProj = type
+  map.setProjection({ type })
+  map.getContainer().classList.toggle('globe-space', type === 'globe')
+  map.setLayoutProperty('bg', 'visibility', type === 'globe' ? 'none' : 'visible')
+  stars.setEnabled(type === 'globe')
+  projMerc.classList.toggle('active', type === 'mercator')
+  projGlobe.classList.toggle('active', type === 'globe')
+  render()
+  saveUrl()
+}
+projMerc.onclick = () => setProjection('mercator')
+projGlobe.onclick = () => setProjection('globe')
+
+function cbar() {
+  const stops = COLORMAPS[cmapSel.value]
+  const css = stops.map((c, i) => `${c} ${(100 * i / (stops.length - 1)).toFixed(1)}%`).join(', ')
+  el('cbar-grad').style.background = `linear-gradient(to right, ${css})`
+  el('cbar-lo').textContent = cmin.value
+  el('cbar-hi').textContent = cmax.value
+  cminS.value = cmin.value
+  cmaxS.value = cmax.value
+}
+cmapSel.onchange = () => { cbar(); render() }
+for (const inp of [cmin, cmax]) inp.oninput = () => { cbar(); render() }
+cminS.oninput = () => { cmin.value = Math.min(+cminS.value, +cmax.value - +cminS.step).toString(); cbar(); render() }
+cmaxS.oninput = () => { cmax.value = Math.max(+cmaxS.value, +cmin.value + +cmaxS.step).toString(); cbar(); render() }
+el('opacity').oninput = (e) => {
+  opacity = parseFloat(e.target.value)
+  el('opval').textContent = `${Math.round(opacity * 100)}%`
+  render()
+}
+el('basemap').onchange = (e) => {
+  const active = BASEMAPS[e.target.value] ?? BASEMAPS.bluemarble
+  for (const ids of Object.values(BASEMAPS)) {
+    for (const id of ids) map.setLayoutProperty(id, 'visibility', active.includes(id) ? 'visible' : 'none')
+  }
+}
+
+// ---------- loading a pass: coarse first, full resolution where you zoom in ----------
+// ov8/ holds each pass at 8x8-pixel means (~2 km): about 2-3 MB, drawn whole.
+// Zoomed in past ZOOM_FULL, the native 4000-line chunks that are on screen
+// are read and drawn on top, at every 250 m pixel. A few are kept so panning
+// back is free.
+const OV = 8, OV_NX = 65
+// zoom from which native chunks are drawn
+const ZOOM_FULL = 4
+// native chunks drawn / kept at once, over all shown passes
+const maxChunks = () => (isDay() ? 24 : 12)
+// the passes on screen, oldest first (later passes draw on top): one in
+// single-pass view, every pass of the day in 1-day view, none in composite view.
+// Each is
+// { entry, varName, overview, boxes, full, visible, stats }.
+let shown = []
+let loadId = 0
+let marker = null             // the typed lat/lon marker (see below)
+let tooMany = false
+
+const decodeAll = (A, names, got) => names.map((k, i) => unpack(A[k], got[i]))
+// Longitude comes as 0..360. Unwrap column 0 along-track (starting from
+// `ref` if given), then each line across from column 0, so a pass crossing
+// the antimeridian stays one strip (values may pass +-180).
+function unwrapLon(lon, rows, nx, ref = null) {
+  for (let r = 0; r < rows; r++) {
+    const i = r * nx
+    let x = ((lon[i] + 180) % 360 + 360) % 360 - 180
+    if (ref !== null) x -= 360 * Math.round((x - ref) / 360)
+    lon[i] = ref = x
+    for (let c = 1; c < nx; c++) lon[i + c] -= 360 * Math.round((lon[i + c] - lon[i + c - 1]) / 360)
+  }
+}
+function extent(LAT, LON) {
+  let lo = Infinity, hi = -Infinity, la0 = Infinity, la1 = -Infinity
+  for (let i = 0; i < LON.length; i++) {
+    lo = Math.min(lo, LON[i]); hi = Math.max(hi, LON[i])
+    la0 = Math.min(la0, LAT[i]); la1 = Math.max(la1, LAT[i])
+  }
+  return { lonRange: [lo, hi], latRange: [la0, la1] }
+}
+// value = first source, plus the second for ADT (NaN stays NaN); for the
+// current, the speed |(u, v)| in a new array (u and v stay as they are)
+function combine(vals, vr) {
+  if (vr.vector) return vals[0].map((u, i) => Math.hypot(u, vals[1][i]))
+  const v = vals[0]
+  if (vals.length === 2) for (let i = 0; i < v.length; i++) v[i] += vals[1][i]
+  return v
+}
+
+// the coarse copy of one pass, plus its native chunks' footprints; returns
+// the pass's state (the caller decides whether it is still wanted)
+async function loadPass(entry, varName) {
+  const v = VARS[varName]
+  const uv = !v.vector && flowBox.checked ? VEL : []      // particles over this variable
+  const names = ['latitude', 'longitude', ...v.src, ...uv].map((k) => `ov8/${k}`)
+  const A = Object.fromEntries(await Promise.all(names.map(async (k) => [k, await arr(k)])))
+  const nOv = Math.ceil(entry.num_lines / OV)
+  const got = await Promise.all(names.map((k) => zarr.get(A[k], [entry.pass, entry.cycle, zarr.slice(0, nOv), null])))
+  const [LAT, LON, ...vals] = decodeAll(A, names, got)
+  unwrapLon(LON, nOv, OV_NX)
+  const src = vals.slice(0, v.src.length), vel = v.vector ? src : vals.slice(v.src.length)
+  const val = combine(src, v)
+  const blocks = buildBlocks(val, LAT, LON, nOv, OV_NX, { stride: 4, colStride: 2 })
+  // the current's particles run on this ~2 km copy, also when zoomed in
+  const vec = vel.length === 2 ? new SwathField(LAT, LON, vel[0], vel[1], nOv, OV_NX) : null
+  // each native chunk's footprint, from the overview lines it covers; also
+  // the unwrapped longitude its first line starts at, so the native chunk
+  // unwraps onto the same branch
+  const per = CHUNK / OV, boxes = []
+  for (let b = 0; b * CHUNK < entry.num_lines; b++) {
+    const r0 = b * per, r1 = Math.min(nOv, (b + 1) * per + 1)
+    const ex = extent(LAT.subarray(r0 * OV_NX, r1 * OV_NX), LON.subarray(r0 * OV_NX, r1 * OV_NX))
+    boxes.push({ b, l0: b * CHUNK, l1: Math.min(entry.num_lines, (b + 1) * CHUNK),
+                 lonStart: LON[r0 * OV_NX], ...ex })
+  }
+  return { entry, varName, overview: { blocks, ...extent(LAT, LON) }, boxes, vec,
+           empty: !val.some(Number.isFinite),
+           full: new Map(), visible: [],
+           stats: {} }
+}
+
+// which native chunks of one pass overlap the view (none below ZOOM_FULL)
+function visibleChunks(state) {
+  if (map.getZoom() < ZOOM_FULL) return []
+  const bd = map.getBounds()
+  const W = bd.getWest(), E = bd.getEast(), S = bd.getSouth(), N = bd.getNorth()
+  return state.boxes.filter((x) => x.latRange[1] >= S && x.latRange[0] <= N &&
+    [-360, 0, 360].some((s) => x.lonRange[1] + s >= W && x.lonRange[0] + s <= E)).map((x) => x.b)
+}
+
+function updateFull() {
+  if (!shown.length) return
+  const states = shown
+  const wants = states.map(visibleChunks)
+  // too many chunks on screen over all passes: stay coarse, zoom in for 250 m
+  tooMany = wants.reduce((n, w) => n + w.length, 0) > maxChunks()
+  const now = performance.now()
+  states.forEach((state, i) => {
+    const want = tooMany ? [] : wants[i]
+    state.visible = want
+    for (const b of want) {
+      if (state.full.has(b)) { state.full.get(b).t = now; continue }
+      const e = { part: null, t: now }
+      state.full.set(b, e)
+      loadChunk(state, state.boxes[b]).then((part) => {
+        e.part = part
+        if (shown === states) { render(); describe() }
+      }).catch((err) => { state.full.delete(b); console.error(err) })
+    }
+  })
+  // forget the least recently wanted chunks beyond the budget
+  const kept = states.flatMap((state) => [...state.full].map(([b, e]) => ({ state, b, t: e.t })))
+  kept.sort((a, b) => a.t - b.t)
+  for (let n = kept.length, i = 0; n > maxChunks() && i < kept.length; i++) {
+    const { state, b } = kept[i]
+    if (!state.visible.includes(b)) { state.full.delete(b); n-- }
+  }
+  render()
+  describe()
+}
+
+async function loadChunk(state, box) {
+  const { entry, varName } = state, v = VARS[varName]
+  const names = ['latitude', 'longitude', ...v.src]
+  const A = Object.fromEntries(await Promise.all(names.map(async (k) => [k, await arr(k)])))
+  const got = await Promise.all(names.map((k) => zarr.get(A[k], [entry.pass, entry.cycle, zarr.slice(box.l0, box.l1), null])))
+  const rows = box.l1 - box.l0
+  const [lat, lon, ...vals] = decodeAll(A, names, got)
+  unwrapLon(lon, rows, NX, box.lonStart)
+  const val = combine(vals, v)
+  // One extra line, extrapolated, so this chunk's mesh reaches the next
+  // chunk's first line with no gap; it repeats the last line's values.
+  const h = rows + 1, e = (rows - 1) * NX, p = (rows - 2) * NX
+  const LAT = new Float32Array(h * NX), LON = new Float32Array(h * NX), VAL = new Float32Array(h * NX)
+  LAT.set(lat); LON.set(lon); VAL.set(val)
+  for (let c = 0; c < NX; c++) {
+    LAT[rows * NX + c] = 2 * lat[e + c] - lat[p + c]
+    LON[rows * NX + c] = 2 * lon[e + c] - lon[p + c]
+    VAL[rows * NX + c] = val[e + c]
+  }
+  const blocks = buildBlocks(VAL, LAT, LON, h, NX, { stride: 8, colStride: 8 })
+  return { b: box.b, blocks, lonRange: box.lonRange }
+}
+
+// ---------- drawing ----------
+function render() {
+  renderCurrents()
+  if (isComposite()) {
+    for (const c of compLayers) {
+      c.layer.setClim([parseFloat(cmin.value), parseFloat(cmax.value)])
+      c.layer.setColormap(COLORMAPS[cmapSel.value])
+      c.layer.setOpacity(opacity)
+    }
+    return
+  }
+  if (!overlay) return
+  const clim = [parseFloat(cmin.value), parseFloat(cmax.value)], cmap = COLORMAPS[cmapSel.value]
+  const parts = []
+  for (const st of shown) {
+    const id = `${key(st.entry)}-${st.varName}`
+    parts.push({ name: `${id}-ov`, ...st.overview })
+    for (const b of st.visible) {
+      const part = st.full.get(b)?.part
+      if (part) parts.push({ name: `${id}-b${b}`, ...part })
+    }
+  }
+  const layers = []
+  for (const p of parts) {
+    // Mercator: a part unwrapped past +-180 also gets a copy shifted by 360
+    // so it shows on both sides of the antimeridian. On the globe, one copy.
+    const [lo, hi] = p.lonRange
+    const shifts = curProj === 'globe' ? [0]
+      : [0, ...(hi > 180 ? [-360] : []), ...(lo < -180 ? [360] : [])]
+    for (const s of shifts) {
+      layers.push(new SwathLayer({ id: `${p.name}-${s}`, blocks: p.blocks, lonShift: s, opacity, clim, cmap }))
+    }
+  }
+  overlay.setProps({ layers })
+}
+
+function describe() {
+  if (isComposite()) return
+  if (isDay()) { describeDay(); return }
+  if (!shown.length) return
+  // the pass and its time are in the menus and under the slider; only say
+  // why a current view is empty
+  const cur = shown[0], v = VARS[cur.varName]
+  el('meta').textContent = cur.vec && !cur.vec.nValid ? 'no ugos/vgos in this pass (stored from cycle 54 on)'
+    : cur.empty && v.since ? `no ${v.label} in this pass (stored from cycle ${v.since} on)` : ''
+  el('perf').textContent = ''
+}
+
+map.on('moveend', () => updateFull())
+
+// ---------- geostrophic current: particles ----------
+// One overlay (currents.js) for every view. Passes: the swath layer draws the
+// speed as for any variable, and the particles run on each shown pass's ~2 km
+// copy (newest on top). Composites: the overlay draws the speed raster too,
+// from u and v chunks of the pyramid level the zoom needs.
+// "Geostrophic current on top" runs the same particles over another
+// variable, without the speed colours.
+const currents = new CurrentOverlay(map)
+let currentVecs = []
+function renderCurrents() {
+  const on = flowOn(), vector = !!VARS[varSel.value].vector
+  if (isComposite()) {
+    currentVecs = null              // the pass views set their field afresh
+    if (!on) { currents.setField(null); currents.setRaster(null); return }
+    currents.setRaster(vector ? { lut: makeLut(COLORMAPS[cmapSel.value]), opacity,
+                                  clim: [parseFloat(cmin.value), parseFloat(cmax.value)] } : null)
+    return
+  }
+  currents.setRaster(null)
+  const vecs = on ? shown.map((s) => s.vec).filter(Boolean) : []
+  if (currentVecs && vecs.length === currentVecs.length && vecs.every((f, i) => f === currentVecs[i])) return
+  currentVecs = vecs
+  currents.setField(vecs.length ? new MultiField(vecs) : null)
+}
+
+// ---------- cycle composites ----------
+// zarr-layer layers on the composite pyramid; each reads only the tiles on
+// screen, from the level that matches the zoom. The "ascending + descending"
+// views draw the two direction composites as two layers, one over the other;
+// where swaths cross, the top layer's direction shows. They replace the
+// all-passes composite (_cyc), which is no longer built from cycle 51 on.
+const COMP_SUFFIXES = {           // view -> composite suffixes, bottom layer first
+  _cyc_asc: ['_cyc_asc'], _cyc_desc: ['_cyc_desc'],
+  _both_desc: ['_cyc_asc', '_cyc_desc'], _both_asc: ['_cyc_desc', '_cyc_asc'],
+}
+const viewSel = el('viewsel')
+if (params.get('view') === '_cyc') params.set('view', '_both_desc')   // old links
+const VIEWS = [...viewSel.options].map((o) => o.value)
+viewSel.value = VIEWS.includes(params.get('view')) ? params.get('view') : '_cyc_asc'   // default: ascending composite
+const isComposite = () => !!COMP_SUFFIXES[viewSel.value]
+const DAY_VIEWS = { '1day': 1, '3day': 3 }      // view -> days in the window
+const isDay = () => !!DAY_VIEWS[viewSel.value]
+const nDays = () => DAY_VIEWS[viewSel.value] ?? 1
+let compStore = null, compRoot = null
+let compLayers = []               // [{ layer, variable, selector }], bottom first
+const compArrays = new Map()
+const compArr = (name) => {
+  if (!compArrays.has(name)) compArrays.set(name, zarr.open.v3(compRoot.resolve(name), { kind: 'array' }))
+  return compArrays.get(name)
+}
+// Persistent ZarrLayers, as in swot-viewer's icechunk.html: cycle, variable
+// and direction changes go through setVariable / setSelector on the same
+// instances, so the store, metadata and tile caches are reused instead of
+// re-fetched. Mutations are serialized (setVariable re-initializes async).
+let compChain = Promise.resolve()
+const scheduleComp = (fn) => { compChain = compChain.then(fn).catch((e) => console.error(e)); return compChain }
+
+function removeComposite() {
+  for (const c of compLayers) map.removeLayer(c.layer.id)
+  compLayers = []
+}
+function compPerf(st = {}) {
+  el('perf').textContent = st.error ? 'load error (see console)' : st.loading ? 'loading…' : ''
+}
+// u, v chunks of the composite, shared by every CompositeField; oldest dropped first
+const compChunks = new Map()
+function readCompChunk(level, name, cycle, cy, cx) {
+  const k = `${level}/${name}/${cycle}/${cy}/${cx}`
+  let c = compChunks.get(k)
+  if (c) { compChunks.delete(k); compChunks.set(k, c); return c }
+  c = compArr(`${level}/${name}`).then(async (a) => {
+    const [, ny, nx] = a.shape, [, ch, cw] = a.chunks
+    const got = await zarr.get(a, [cycle, zarr.slice(cy * ch, Math.min(ny, (cy + 1) * ch)),
+                                   zarr.slice(cx * cw, Math.min(nx, (cx + 1) * cw))])
+    return { data: got.data, w: got.shape[1] }
+  })
+  c.catch(() => compChunks.delete(k))
+  compChunks.set(k, c)
+  while (compChunks.size > 96) compChunks.delete(compChunks.keys().next().value)
+  return c
+}
+let compField = null, compFieldKey = '', currentLoad = 0
+async function showCompositeCurrents() {
+  if (!isComposite() || !flowOn() || !compRoot) return
+  const id = ++currentLoad
+  const cycle = +cycleSel.value, suffixes = COMP_SUFFIXES[viewSel.value]
+  // the level with ~4 screen px per cell, coarser if the view needs too many chunks
+  const degPerPx = 360 / (512 * 2 ** map.getZoom())
+  let level = Math.max(0, Math.min(7, Math.floor(Math.log2(degPerPx * 4 / COMP_RES))))
+  const bd = map.getBounds()
+  const box = [bd.getWest(), Math.max(-90, bd.getSouth()), bd.getEast(), Math.min(90, bd.getNorth())]
+  let keys
+  for (;; level++) {
+    const fk = `${level}/${cycle}/${suffixes}`
+    if (fk !== compFieldKey) {
+      const a = await compArr(`${level}/${VEL[0]}${suffixes[0]}`)
+      if (id !== currentLoad) return
+      compField = new CompositeField({
+        res: COMP_RES * 2 ** level, shape: a.shape.slice(1), chunk: a.chunks.slice(1),
+        layers: [...suffixes].reverse().map((s) => VEL.map((v) => v + s)),     // top first
+        read: (name, cy, cx) => readCompChunk(level, name, cycle, cy, cx),
+        scale: a.attrs.scale_factor, fill: a.attrs._FillValue,
+      })
+      compFieldKey = fk
+    }
+    keys = compField.keys(...box)
+    if (keys.length <= 12 || level === 7) break
+  }
+  const field = compField
+  el('perf').textContent = 'loading currents…'
+  try { await field.load(keys) } catch (e) { console.error(e); el('perf').textContent = 'load error (see console)'; return }
+  if (id !== currentLoad || !isComposite() || !flowOn()) return
+  el('perf').textContent = field.nValid ? '' : `no ugos/vgos in cycle ${cycle} (stored from cycle 54 on)`
+  if (currents.field === field) currents.refresh(); else currents.setField(field)
+}
+map.on('moveend', () => showCompositeCurrents())
+
+async function showComposite() {
+  loadId++                     // drop any pass still loading
+  shown = []
+  detachDeck()
+  passSel.disabled = true
+  cycleSel.disabled = false
+  if (!compStore) { compStore = await IcechunkStore.open(COMP); compRoot = zarr.root(compStore) }
+  const v = varSel.value
+  const suffixes = COMP_SUFFIXES[viewSel.value]
+  renderCurrents()                   // particles off unless the current is chosen
+  const selector = { cycle: { selected: +cycleSel.value, type: 'index' } }
+  el('meta').textContent = VARS[v].since && +cycleSel.value < VARS[v].since   // the cycle and view are in the menus
+    ? `no ${VARS[v].label} in cycle ${cycleSel.value} (stored from cycle ${VARS[v].since} on)` : ''
+  el('readout').textContent = 'click for the level-0 cell value'
+  saveUrl()
+  if (VARS[v].vector) {
+    await scheduleComp(async () => removeComposite())
+    render()
+    await showCompositeCurrents()
+    return
+  }
+  await scheduleComp(async () => {
+    const selJSON = JSON.stringify(selector)
+    if (compLayers.length !== suffixes.length) removeComposite()
+    // layer i shows suffix i; switching which direction is on top just swaps
+    // the two layers' variables
+    await Promise.all(suffixes.map(async (suf, i) => {
+      const variable = `${v}${suf}`
+      let c = compLayers[i]
+      if (!c) {
+        c = compLayers[i] = {
+          layer: new ZarrLayer({
+            id: `composite${i}`, store: compStore, zarrVersion: 3, bounds: [-180, -90, 180, 90],
+            latIsAscending: true, variable, selector,
+            clim: [parseFloat(cmin.value), parseFloat(cmax.value)], colormap: COLORMAPS[cmapSel.value],
+            opacity, onLoadingStateChange: compPerf,
+          }),
+          variable, selector: selJSON,
+        }
+        map.addLayer(c.layer)            // added in order, so the last is on top
+        return
+      }
+      if (c.variable !== variable) {
+        // recolor only after the new variable's data is in, so the old one
+        // never flashes under the new colour scale
+        await c.layer.setVariable(variable)
+        c.layer.setClim([parseFloat(cmin.value), parseFloat(cmax.value)])
+        c.layer.setColormap(COLORMAPS[cmapSel.value])
+        c.variable = variable
+      }
+      if (c.selector !== selJSON) { await c.layer.setSelector(selector); c.selector = selJSON }
+    }))
+  })
+  await showCompositeCurrents()       // particles on top, if asked for
+}
+async function compositeClick(lng, lat) {
+  const c = +cycleSel.value
+  const iy = Math.floor((lat + 90) / COMP_RES)
+  const ix = Math.floor(((((lng + 180) % 360) + 360) % 360) / COMP_RES)
+  el('readout').textContent = 'reading…'
+  // values are int32 with AVISO's scale_factor; pass numbers are plain int16
+  const get = async (name) => {
+    const a = await compArr(`0/${name}`)
+    const raw = await zarr.get(a, [c, iy, ix])
+    if (a.attrs.scale_factor === undefined) return raw
+    return raw === a.attrs._FillValue ? NaN : raw * a.attrs.scale_factor
+  }
+  const f = (x, d = 4) => (Number.isFinite(x) ? x.toFixed(d) : 'no data')
+  const suffixes = COMP_SUFFIXES[viewSel.value]
+  const blocks = await Promise.all([...suffixes].reverse().map(async (suf, i) => {
+    const tide = varSel.value === 'internal_tide'
+    const [su, s0, adt, p, it, u, w] = await Promise.all(
+      [...['ssha_unfiltered', 'sigma0', 'adt'].map((v) => get(v + suf)), get('pass' + suf),
+       tide ? get('internal_tide' + suf) : NaN,
+       ...(flowOn() ? VEL.map((v) => get(v + suf)) : [])])
+    const head = suffixes.length > 1 ? `${suf.slice(5) === 'asc' ? 'Ascending' : 'Descending'}` +
+      `${i === 0 ? ' (on top)' : ''}\n` : ''
+    // the composite keeps which pass filled the cell, not when: show the pass's start
+    const e = p ? BY_KEY.get(`${c}:${p}`) : null
+    const from = p ? `pass ${p}, cycle ${c}\n` + (e ? `pass started ${fmt(e.time_start).slice(0, 16)} UTC\n` : '')
+      : 'no pass here\n'
+    return head + from +
+      (flowOn() ? currentText(u, w) : '') +
+      `SSHA    ${f(su)} m\nADT     ${f(adt)} m\nsigma0  ${f(s0, 2)}\n` +
+      (tide ? `internal tide ${f(it)} m (already removed from SSHA)\n` : '')
+  }))
+  el('readout').textContent =
+    `lat     ${(-90 + (iy + 0.5) * COMP_RES).toFixed(5)}\nlon     ${(-180 + (ix + 0.5) * COMP_RES).toFixed(5)}` +
+    `\n\n` + blocks.join('\n')
+}
+const showRows = () => {
+  el('passrow').style.display = viewSel.value === 'pass' ? '' : 'none'
+  el('dayrow').style.display = isDay() ? '' : 'none'
+  el('daylabel').textContent = nDays() === 1 ? 'day' : `${nDays()} days ending`
+}
+viewSel.onchange = () => {
+  showRows()
+  if (isComposite()) { showComposite(); return }
+  removeComposite()
+  attachDeck()
+  passSel.disabled = cycleSel.disabled = isDay()
+  if (isDay()) showDay(); else show(BY_KEY.get(passSel.value))
+}
+
+// ---------- 1 or 3 days of passes ----------
+// Every pass whose start time falls in the 1 or 3 UTC days ending on the
+// chosen day, drawn native like a
+// single pass (coarse copy, 250 m chunks when zoomed in), oldest first so
+// later passes draw on top. The slider starts at the last day in the store.
+const DAY = 86400
+const dayOf = (s) => Math.floor(s / DAY)              // UTC day number since 2000-01-01
+const DAYS = [...new Set(PASSES.map((p) => dayOf(p.time_start)))].sort((a, b) => a - b)
+const fmtDay = (d) => fmt(d * DAY).slice(0, 10)
+const daySlider = el('day')
+daySlider.max = DAYS.length - 1
+{
+  const want = DAYS.indexOf(dayOf(Date.parse(params.get('day') ?? '') / 1000 - EPOCH / 1000))
+  daySlider.value = want >= 0 ? want : DAYS.length - 1
+}
+const dayPasses = () => {
+  const d1 = DAYS[+daySlider.value], d0 = d1 - nDays() + 1
+  return PASSES.filter((p) => dayOf(p.time_start) >= d0 && dayOf(p.time_start) <= d1)
+}
+let dayTotal = 0
+async function showDay() {
+  const id = ++loadId
+  const entries = dayPasses(), varName = varSel.value
+  el('dayval').textContent = fmtDay(DAYS[+daySlider.value])
+  el('readout').textContent = 'click swath for value'
+  shown = []
+  dayTotal = entries.length
+  render(); describe(); saveUrl()
+  // coarse copies, a few at a time; each pass appears as soon as it is in
+  let next = 0
+  const worker = async () => {
+    while (next < entries.length) {
+      const entry = entries[next++]
+      const st = await loadPass(entry, varName).catch((e) => { console.error(e); return null })
+      if (id !== loadId) return
+      if (st) {
+        shown = [...shown, st].sort((a, b) => a.entry.time_start - b.entry.time_start)
+        render(); describe()
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: 8 }, worker))
+  if (id === loadId) updateFull()
+}
+// no info text (as in the other views): only the loading count
+function describeDay() {
+  el('meta').textContent = ''
+  el('perf').textContent = shown.length < dayTotal ? `loading passes: ${shown.length}/${dayTotal}` : ''
+}
+daySlider.oninput = () => { el('dayval').textContent = fmtDay(DAYS[+daySlider.value]) }
+daySlider.onchange = () => showDay()
+
+// ---------- choosing a pass ----------
+// the slider runs over the selected cycle's passes in time order; arrow
+// keys on it, or anywhere off a form field, step one pass within the cycle
+const passSlider = el('passslider')
+const cyclePasses = () => byCycle.get(+cycleSel.value) ?? []
+function fillPasses(cycle) {
+  passSel.innerHTML = ''
+  for (const p of byCycle.get(+cycle)) {
+    passSel.add(new Option(`${String(p.pass).padStart(3, '0')}  ${fmt(p.time_start).slice(5, 16)}`, key(p)))
+  }
+  passSlider.max = byCycle.get(+cycle).length - 1
+}
+const passLabel = (p) => `pass ${p.pass}, cycle ${p.cycle}, ${fmt(p.time_start).slice(0, 16)}`
+passSlider.oninput = () => { el('passval').textContent = passLabel(cyclePasses()[+passSlider.value]) }
+passSlider.onchange = () => show(cyclePasses()[+passSlider.value])
+function show(entry) {
+  if (+cycleSel.value !== entry.cycle) { cycleSel.value = entry.cycle; fillPasses(entry.cycle) }
+  passSel.value = key(entry)
+  passSlider.value = cyclePasses().indexOf(entry)
+  el('passval').textContent = passLabel(entry)
+  if (dataMode()) dlUpdate()
+  el('readout').textContent = 'click swath for value'
+  saveUrl(entry)
+  const id = ++loadId
+  loadPass(entry, varSel.value).then((st) => {
+    if (id !== loadId) return
+    shown = [st]
+    render(); describe(); updateFull()
+  }).catch((e) => { el('meta').textContent = `failed: ${e.message}`; console.error(e) })
+}
+const step = (d) => {
+  const list = cyclePasses(), i = list.findIndex((p) => key(p) === passSel.value) + d
+  if (i >= 0 && i < list.length) show(list[i])
+}
+cycleSel.onchange = () => {
+  // keep the pass number; if the new cycle lacks it, take the nearest one it has
+  const was = BY_KEY.get(passSel.value)?.pass
+  fillPasses(cycleSel.value)
+  if (was !== undefined) {
+    const near = cyclePasses().reduce((a, b) => (Math.abs(b.pass - was) < Math.abs(a.pass - was) ? b : a))
+    passSel.value = key(near)
+  }
+  if (isComposite()) showComposite(); else show(BY_KEY.get(passSel.value))
+}
+passSel.onchange = () => show(BY_KEY.get(passSel.value))
+const reload = () => {
+  if (isComposite()) showComposite(); else if (isDay()) showDay(); else show(BY_KEY.get(passSel.value))
+}
+varSel.onchange = () => { applyVarDefaults(); showFlowRow(); reload() }
+flowBox.onchange = () => { saveUrl(); reload() }
+addEventListener('keydown', (e) => {
+  if (['INPUT', 'SELECT'].includes(e.target.tagName) || isComposite()) return
+  const d = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0
+  if (!d) return
+  if (!isDay()) { step(d); return }
+  const i = +daySlider.value + d
+  if (i >= 0 && i < DAYS.length) { daySlider.value = i; showDay() }
+})
+
+// ---------- shareable URL ----------
+function saveUrl(entry = shown.length === 1 && !isDay() ? shown[0].entry : null) {
+  const c = map.getCenter()
+  const q = new URLSearchParams(params)
+  if (entry) { q.set('cycle', entry.cycle); q.set('pass', entry.pass) }
+  if (isDay()) q.set('day', fmtDay(DAYS[+daySlider.value])); else q.delete('day')
+  q.set('var', varSel.value)
+  if (flowBox.checked && !VARS[varSel.value].vector) q.set('flow', '1'); else q.delete('flow')
+  q.set('view', viewSel.value)
+  q.set('lon', c.lng.toFixed(3)); q.set('lat', c.lat.toFixed(3)); q.set('zoom', map.getZoom().toFixed(2))
+  if (curProj === 'globe') q.set('proj', 'globe'); else q.delete('proj')
+  q.delete('fullzoom')
+  if (marker) { const m = marker.getLngLat(); q.set('mark', `${m.lat.toFixed(5)},${m.lng.toFixed(5)}`) } else q.delete('mark')
+  history.replaceState(null, '', `?${q}`)
+}
+map.on('moveend', () => saveUrl())
+
+// ---------- ruler ----------
+// The button (bottom right) turns it on; click two points for the distance
+// along the great circle, a third click starts again. Esc or the button
+// again turns it off. Drawn as an SVG over the map so no layer covers it.
+let rulerOn = false, rulerPts = []
+const rulerSvg = el('ruler-svg')
+const rulerBtn = document.createElement('button')
+rulerBtn.type = 'button'; rulerBtn.className = 'ruler-btn'; rulerBtn.title = 'Measure a distance'
+rulerBtn.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="1.8" style="display:block;margin:auto">' +
+  '<rect x="1.5" y="7.5" width="21" height="9" rx="1"/><path d="M5.5 7.5v3.5M9.5 7.5v2M13.5 7.5v3.5M17.5 7.5v2"/></svg>'
+map.addControl({
+  onAdd() { const d = document.createElement('div'); d.className = 'maplibregl-ctrl maplibregl-ctrl-group'; d.append(rulerBtn); return d },
+  onRemove() {},
+}, 'bottom-right')
+function setRuler(on) {
+  rulerOn = on; rulerPts = []
+  rulerBtn.classList.toggle('active', on)
+  map.getCanvas().style.cursor = on ? 'crosshair' : ''
+  drawRuler()
+}
+rulerBtn.onclick = () => setRuler(!rulerOn)
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && rulerOn) setRuler(false) })
+map.on('click', (e) => {
+  if (!rulerOn) return
+  if (rulerPts.length === 2) rulerPts = []
+  rulerPts.push(e.lngLat)
+  drawRuler()
+})
+map.on('render', () => { if (rulerPts.length) drawRuler() })
+const R_EARTH = 6371.0088                 // mean Earth radius, km
+const unit = (p) => {
+  const la = p.lat * Math.PI / 180, lo = p.lng * Math.PI / 180
+  return [Math.cos(la) * Math.cos(lo), Math.cos(la) * Math.sin(lo), Math.sin(la)]
+}
+function drawRuler() {
+  if (!rulerPts.length) { rulerSvg.innerHTML = ''; return }
+  const xy = (p) => map.project(p)
+  const dot = (q) => `<circle cx="${q.x}" cy="${q.y}" r="4" fill="#ffd400" stroke="#000" stroke-width="1.5"/>`
+  const [a, b] = rulerPts
+  if (!b) { rulerSvg.innerHTML = dot(xy(a)); return }
+  // points along the great circle (slerp), longitudes kept continuous from a
+  const u = unit(a), v = unit(b)
+  const ang = Math.acos(Math.min(1, Math.max(-1, u[0] * v[0] + u[1] * v[1] + u[2] * v[2])))
+  const n = 64, pts = []
+  let prev = a.lng
+  for (let i = 0; i <= n; i++) {
+    const t = i / n
+    const wa = ang ? Math.sin((1 - t) * ang) / Math.sin(ang) : 1 - t, wb = ang ? Math.sin(t * ang) / Math.sin(ang) : t
+    const w = [0, 1, 2].map((k) => wa * u[k] + wb * v[k])
+    let lng = Math.atan2(w[1], w[0]) * 180 / Math.PI
+    lng -= 360 * Math.round((lng - prev) / 360); prev = lng
+    pts.push(xy([lng, Math.atan2(w[2], Math.hypot(w[0], w[1])) * 180 / Math.PI]))
+  }
+  const km = ang * R_EARTH
+  const m = pts[n / 2]
+  rulerSvg.innerHTML =
+    `<polyline points="${pts.map((q) => `${q.x},${q.y}`).join(' ')}" fill="none" stroke="#000" stroke-width="4"/>` +
+    `<polyline points="${pts.map((q) => `${q.x},${q.y}`).join(' ')}" fill="none" stroke="#ffd400" stroke-width="2"/>` +
+    dot(pts[0]) + dot(pts[n]) +
+    `<text x="${m.x + 8}" y="${m.y - 8}">${km.toFixed(km < 100 ? 2 : 1)} km</text>`
+}
+
+// ---------- click readout ----------
+// No formula maps lat/lon to (line, pixel) on a curvilinear grid, so: find the
+// chunks whose extent covers the click, read that chunk's coordinates and
+// values again (one 4000-line chunk), and take the nearest pixel centre.
+map.on('click', async (e) => {
+  if (rulerOn) return               // measuring: clicks place ruler points
+  if (dataMode()) return            // the Data tab: clicks don't read values
+  if (isComposite()) { if (compRoot) compositeClick(e.lngLat.lng, e.lngLat.lat); return }
+  if (!shown.length) return
+  el('readout').textContent = 'reading…'
+  const { lng, lat } = e.lngLat
+  // newest first: the pass drawn on top answers
+  for (const st of [...shown].reverse()) {
+    const text = await passClick(st, lng, lat)
+    if (text) { el('readout').textContent = text; return }
+  }
+  el('readout').textContent = 'outside the swath'
+})
+async function passClick(st, lng, lat) {
+  const cands = st.boxes.filter((p) => {
+    const mid = (p.lonRange[0] + p.lonRange[1]) / 2
+    const x = lng - 360 * Math.round((lng - mid) / 360)
+    return lat >= p.latRange[0] - 0.05 && lat <= p.latRange[1] + 0.05 &&
+           x >= p.lonRange[0] - 0.05 && x <= p.lonRange[1] + 0.05
+  })
+  if (!cands.length) return null
+  const { pass, cycle } = st.entry
+  const NAMES = ['latitude', 'longitude', 'ssha_unfiltered', 'mdt', 'sigma0']
+  const A = Object.fromEntries(await Promise.all(NAMES.map(async (k) => [k, await arr(k)])))
+  let best = null
+  for (const p of cands) {
+    const [la, lo] = await Promise.all(['latitude', 'longitude'].map((k) =>
+      zarr.get(A[k], [pass, cycle, zarr.slice(p.l0, p.l1), null]).then((c) => unpack(A[k], c))))
+    const k = Math.cos(lat * Math.PI / 180)
+    for (let i = 0; i < la.length; i++) {
+      let dx = lo[i] - lng
+      dx -= 360 * Math.round(dx / 360)
+      const d = (dx * k) ** 2 + (la[i] - lat) ** 2
+      if (!best || d < best.d) best = { d, p, i, lat: la[i], lon: lo[i] }
+    }
+  }
+  const km = Math.sqrt(best.d) * 111.2
+  if (km > 0.4) return null
+  const line = best.p.l0 + Math.floor(best.i / NX), px = best.i % NX
+  const one = async (k) => {
+    const c = await zarr.get(A[k], [pass, cycle, line, px])
+    return c === A[k].attrs._FillValue ? NaN : c * A[k].attrs.scale_factor
+  }
+  const vector = !!st.vec              // the current, or its particles on top
+  if (vector) for (const k of VEL) A[k] = await arr(k)
+  const tide = st.varName === 'internal_tide'
+  if (tide) A.internal_tide = await arr('internal_tide')
+  const [su, mdt, s0, t, it, u, v] = await Promise.all([
+    ...['ssha_unfiltered', 'mdt', 'sigma0'].map(one),
+    arr('time').then((a) => zarr.get(a, [pass, cycle, line])),
+    tide ? one('internal_tide') : NaN,
+    ...(vector ? VEL.map(one) : []),
+  ])
+  const f = (x, d = 4) => (Number.isFinite(x) ? x.toFixed(d) : 'fill')
+  const lon = ((best.lon + 180) % 360 + 360) % 360 - 180
+  return `${fmt(t)} UTC\n` +
+    `lat     ${best.lat.toFixed(5)}\nlon     ${lon.toFixed(5)}\n` +
+    `pass ${pass}, cycle ${cycle}\n\n` + (vector ? currentText(u, v) : '') +
+    `SSHA    ${f(su)} m\nADT     ${f(su + mdt)} m\nMDT     ${f(mdt)} m\nsigma0  ${f(s0, 2)}\n` +
+    (tide ? `internal tide ${f(it)} m (already removed from SSHA)\n` : '')
+}
+
+// ---------- marker ----------
+// a typed lat/lon, drawn as a MapLibre marker over the data; the map pans to
+// it only if it is off screen
+function setMarker(lat, lon, pan = true) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90) return
+  if (!marker) marker = new maplibregl.Marker({ color: '#ffd400' })
+  marker.setLngLat([lon, lat]).addTo(map)
+  el('mklat').value = lat; el('mklon').value = lon
+  if (pan && !map.getBounds().contains([lon, lat])) map.easeTo({ center: [lon, lat] })
+  saveUrl()
+}
+el('mkset').onclick = () => setMarker(parseFloat(el('mklat').value), parseFloat(el('mklon').value))
+for (const id of ['mklat', 'mklon']) el(id).onkeydown = (e) => { if (e.key === 'Enter') el('mkset').onclick() }
+el('mkclear').onclick = () => { marker?.remove(); marker = null; el('mklat').value = el('mklon').value = ''; saveUrl() }
+if (params.get('mark')) { const [la, lo] = params.get('mark').split(',').map(parseFloat); setMarker(la, lo, false) }
+
+// ---------- Data tab: subset the pass on screen and download it ----------
+// As in NASA Worldview's Data panel: the view controls hide, the pass you
+// are viewing (single-pass view) is the one downloaded, and "Set area of
+// interest" puts a box over the map, moved by dragging it and resized by
+// its corners, with the area outside shaded and its corner coordinates
+// shown. The box stays put on screen; its coordinates follow the map
+// underneath as it pans and zooms. The coordinates can also be typed: the
+// map then fits that area and the box sits on it, following those
+// coordinates as the map moves, until it is dragged again. Unticked, the
+// whole pass is downloaded.
+// "Multiple passes" (with an area of interest) downloads every pass of the
+// cycle that crosses the box instead, one file each: pass_tracks.bin (built
+// by tools/make_pass_tracks.py) holds each pass's ground track, and a pass
+// crosses when the box comes within half a swath width of it. SWOT repeats
+// its tracks every cycle, so one track per pass number does for all cycles.
+// "Multiple cycles" does the same for each cycle of a range.
+// All in the browser, since the store is public:
+//  1. With a box: the pass's ov8 latitude/longitude gives the lines that
+//     cross it; only those are read from the native chunks, trimmed to the
+//     lines with a pixel in the box and kept full width (519 pixels): a
+//     piece of the swath in its own dimensions.
+//  2. The file has AVISO's layout and values: num_lines x num_pixels, the
+//     store's packed ints with scale_factor, _FillValue and every attribute.
+//     It is named like AVISO's (cycle, pass, start, end, version), with the
+//     subset's own first and last line times, plus the box:
+//     SWOT_L3_LR_SSH_Unsmoothed_055_011_20260821T064231_20260821T064512_v3.0_lat30_33_lon-60_-56.nc
+//     The whole pass gets AVISO's name unchanged.
+const DL_VARS = ['ssha_unfiltered', 'mdt', 'sigma0', 'quality_flag', 'ugos_filtered', 'vgos_filtered', 'internal_tide']
+const DL_MAX_BYTES = 1e9
+const DL_OV_MARGIN = 0.02     // deg; an ov8 block centre is <= ~1.4 km from its pixels
+const ROOT_ATTRS = (await zarr.open.v3(root, { kind: 'group' })).attrs
+let dlBusy = false
+const dataMode = () => !el('datatab').hidden
+const aoiOn = () => el('dl-aoi').checked
+// the pass on screen: single-pass view only
+const viewedPass = () => (isComposite() || isDay() ? null : BY_KEY.get(passSel.value) ?? null)
+{
+  const box = el('dl-vars')
+  for (const v of DL_VARS) {
+    if (!(await arr(v).then(() => true, () => false))) continue      // not in this store
+    box.insertAdjacentHTML('beforeend',
+      `<label class="dlv"><input type="checkbox" value="${v}" ${v === 'ssha_unfiltered' ? 'checked' : ''} />${v}</label>`)
+  }
+}
+const dlChosen = () => [...el('dl-vars').querySelectorAll('input:checked')].map((x) => x.value)
+
+// ---- the area of interest: a box in screen pixels over the map, or typed
+// coordinates (aoiTyped) that the box is placed on
+const aoi = { x: 0, y: 0, w: 200, h: 200 }
+let aoiTyped = null
+function aoiCentre() {
+  const c = map.getContainer()
+  aoi.w = 200; aoi.h = 200
+  aoi.x = c.clientWidth / 2 - 100; aoi.y = c.clientHeight / 2 - 100
+}
+// the box's lat/lon range, from points along its edges (exact on Mercator,
+// close on the globe); longitudes unwrapped from the left edge's
+function aoiBounds() {
+  if (aoiTyped) return aoiTyped
+  const pts = []
+  for (let i = 0; i <= 8; i++) {
+    const t = i / 8
+    pts.push([aoi.x + t * aoi.w, aoi.y], [aoi.x + t * aoi.w, aoi.y + aoi.h], [aoi.x, aoi.y + t * aoi.h], [aoi.x + aoi.w, aoi.y + t * aoi.h])
+  }
+  const ll = pts.map((p) => map.unproject(p))
+  const ref = ll[0].lng
+  const lons = ll.map((p) => p.lng - 360 * Math.round((p.lng - ref) / 360)), lats = ll.map((p) => p.lat)
+  const r2 = (x) => Math.round(x * 100) / 100, wrap = (x) => ((((x + 180) % 360) + 360) % 360) - 180
+  const W = Math.min(...lons), E = Math.max(...lons)
+  if (![W, E, ...lats].every(Number.isFinite)) return null
+  const S = r2(Math.max(-90, Math.min(...lats))), N = r2(Math.min(90, Math.max(...lats)))
+  return E - W >= 360 ? { S, N, W: -180, E: 180, width: 360 }
+    : { S, N, W: r2(wrap(W)), E: r2(wrap(E)), width: E - W }
+}
+// the box over typed coordinates: their outline's screen extent
+function aoiPlace() {
+  const { S, N, W, width } = aoiTyped, pts = []
+  for (let i = 0; i <= 8; i++) {
+    const t = i / 8
+    pts.push([W + t * width, S], [W + t * width, N], [W, S + t * (N - S)], [W + width, S + t * (N - S)])
+  }
+  const px = pts.map((p) => map.project(p))
+  const xs = px.map((p) => p.x), ys = px.map((p) => p.y)
+  Object.assign(aoi, { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) })
+}
+function aoiFromInputs() {
+  const S = +el('dl-s').value, N = +el('dl-n').value, W = +el('dl-w').value, E = +el('dl-e').value
+  if (![S, N, W, E].every(Number.isFinite) || !(N > S) || S < -90 || N > 90) { el('dl-area').textContent = 'set south < north, within ±90'; return }
+  let width = E - W
+  if (width <= 0) width += 360                          // across the antimeridian
+  aoiTyped = { S, N, W, E, width }
+  map.fitBounds([[W, S], [W + width, N]], { padding: 80, duration: 0 })
+  aoiPlace()
+  dlUpdate()
+}
+for (const id of ['dl-s', 'dl-n', 'dl-w', 'dl-e']) el(id).onchange = aoiFromInputs
+const fmtLat = (x) => `${Math.abs(x).toFixed(2)}°${x < 0 ? 'S' : 'N'}`
+const fmtLon = (x) => `${Math.abs(x).toFixed(2)}°${x < 0 ? 'W' : 'E'}`
+function aoiDraw() {
+  const box = el('aoi')
+  box.hidden = !(dataMode() && aoiOn())
+  if (box.hidden) return
+  Object.assign(box.style, { left: `${aoi.x}px`, top: `${aoi.y}px`, width: `${aoi.w}px`, height: `${aoi.h}px` })
+  const b = aoiBounds()
+  el('aoi-tr').textContent = b ? `${fmtLat(b.N)}, ${fmtLon(b.E)}` : ''
+  el('aoi-bl').textContent = b ? `${fmtLat(b.S)}, ${fmtLon(b.W)}` : ''
+}
+// drag the box to move it, a corner to resize it
+{
+  let drag = null
+  el('aoi').addEventListener('pointerdown', (e) => {
+    e.preventDefault(); e.stopPropagation()
+    // leave a coordinate field first: that commits what was typed in it,
+    // then the box leads again and the fields follow it
+    document.activeElement?.blur()
+    aoiTyped = null
+    drag = { corner: e.target.dataset.corner ?? null, x0: e.clientX, y0: e.clientY, start: { ...aoi } }
+    el('aoi').setPointerCapture(e.pointerId)
+  })
+  el('aoi').addEventListener('pointermove', (e) => {
+    if (!drag) return
+    const c = map.getContainer(), dx = e.clientX - drag.x0, dy = e.clientY - drag.y0, s = drag.start, MIN = 20
+    if (!drag.corner) {
+      aoi.x = Math.min(Math.max(0, s.x + dx), c.clientWidth - s.w)
+      aoi.y = Math.min(Math.max(0, s.y + dy), c.clientHeight - s.h)
+    } else {
+      let x0 = s.x, y0 = s.y, x1 = s.x + s.w, y1 = s.y + s.h
+      if (drag.corner.includes('w')) x0 = Math.min(Math.max(0, s.x + dx), x1 - MIN)
+      if (drag.corner.includes('e')) x1 = Math.max(Math.min(c.clientWidth, x1 + dx), x0 + MIN)
+      if (drag.corner.includes('n')) y0 = Math.min(Math.max(0, s.y + dy), y1 - MIN)
+      if (drag.corner.includes('s')) y1 = Math.max(Math.min(c.clientHeight, y1 + dy), y0 + MIN)
+      Object.assign(aoi, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+    }
+    dlUpdate()
+  })
+  const end = () => { drag = null }
+  el('aoi').addEventListener('pointerup', end)
+  el('aoi').addEventListener('pointercancel', end)
+}
+map.on('move', () => {
+  if (!(dataMode() && aoiOn())) return
+  if (aoiTyped) aoiPlace()                               // typed: the box follows those coordinates
+  dlUpdate()
+})
+el('dl-aoi').onchange = () => { if (aoiOn()) { aoiTyped = null; aoiCentre() } dlUpdate() }
+
+// ---- tabs
+function setTab(data) {
+  el('datatab').hidden = !data; el('viewtab').hidden = data
+  el('tab-data').classList.toggle('active', data); el('tab-view').classList.toggle('active', !data)
+  dlUpdate()
+}
+el('tab-view').onclick = () => setTab(false)
+el('tab-data').onclick = () => setTab(true)
+
+// in the box, with a margin in degrees; longitude in any range
+const dlIn = (b, lat, lon, m) => lat >= b.S - m && lat <= b.N + m &&
+  (((lon - b.W + m) % 360) + 360) % 360 <= b.width + 2 * m
+
+// a pass's ov8 latitude/longitude; the last few kept, for the passes near
+// the box's edge (checkEdge) and the download after
+const ovPos = new Map()
+function ovLatLon(e) {
+  const k = key(e)
+  if (!ovPos.has(k)) {
+    ovPos.set(k, (async () => {
+      const nOv = Math.ceil(e.num_lines / OV)
+      const A = await Promise.all(['ov8/latitude', 'ov8/longitude'].map((n) => arr(n)))
+      const got = await Promise.all(A.map((a) => zarr.get(a, [e.pass, e.cycle, zarr.slice(0, nOv), null])))
+      return got.map((g, i) => unpack(A[i], g))
+    })())
+    ovPos.get(k).catch(() => ovPos.delete(k))
+    if (ovPos.size > 8) ovPos.delete(ovPos.keys().next().value)
+  }
+  return ovPos.get(k)
+}
+// the pass's ov8 rows in the box -> native lines [l0, l1), or null
+async function dlOverview(e, b) {
+  const [LAT, LON] = await ovLatLon(e)
+  let r0 = -1, r1 = -1
+  for (let i = 0; i < LAT.length; i++) {
+    if (LAT[i] === LAT[i] && dlIn(b, LAT[i], LON[i], DL_OV_MARGIN)) { const r = Math.floor(i / OV_NX); if (r0 < 0) r0 = r; r1 = r }
+  }
+  return r0 < 0 ? null : [r0 * OV, Math.min(e.num_lines, (r1 + 1) * OV)]
+}
+
+// ---- each pass's ground track (pass_tracks.bin), loaded when first needed:
+// for pass numbers 0.. in order, int16 point count then (lat, lon) pairs in
+// 0.01 deg. The swath reaches 64.75 km either side of the track; the stored
+// points are within 0.5 km of the track, rounded to 0.01 deg, and the track
+// drifts between cycles (99.99 % of points within 1.5 km): ~3 km in all.
+// So a box within TRACK_SURE_KM of the track crosses the pass, one further
+// than TRACK_HALF_KM doesn't, and one in between is checked against the
+// cycle's ov8 positions, as the download does (dlOverview).
+const TRACK_HALF_KM = 68, TRACK_SURE_KM = 61.5
+let tracks = null, tracksLoading = null
+function loadTracks() {
+  tracksLoading ??= fetch(new URL('pass_tracks.bin', import.meta.url)).then((r) => r.arrayBuffer()).then((buf) => {
+    const v = new Int16Array(buf), out = []
+    for (let i = 0; i < v.length;) {
+      const n = v[i++], lat = new Float32Array(n), lon = new Float32Array(n)
+      for (let k = 0; k < n; k++) { lat[k] = v[i++] / 100; lon[k] = v[i++] / 100 }
+      out.push({ lat, lon })
+    }
+    tracks = out
+    dlUpdate()
+  }).catch((err) => { console.error(err); tracksLoading = null })
+}
+// km from a point to the box (0 inside)
+function boxKm(b, lat, lon) {
+  const dy = lat < b.S ? b.S - lat : lat > b.N ? lat - b.N : 0
+  const u = (((lon - b.W) % 360) + 360) % 360
+  const dl = u <= b.width ? 0 : Math.min(u - b.width, 360 - u)
+  return Math.hypot(dy * 110.6, dl * 111.3 * Math.cos(lat * Math.PI / 180))
+}
+// the passes whose track comes within TRACK_HALF_KM of the box, with how
+// near: each track segment walked in steps of ~4 km; segments far off in
+// latitude are skipped
+function passesInBox(b) {
+  const out = [], m = TRACK_HALF_KM / 110 + 0.1
+  tracks.forEach(({ lat, lon }, p) => {
+    let near = Infinity
+    for (let k = 0; k + 1 < lat.length && near > TRACK_SURE_KM; k++) {
+      const a0 = lat[k], a1 = lat[k + 1]
+      if (Math.max(a0, a1) < b.S - m || Math.min(a0, a1) > b.N + m) continue
+      const d1 = lon[k + 1] - lon[k], dl = d1 - 360 * Math.round(d1 / 360)
+      const km = Math.hypot((a1 - a0) * 110.6, dl * 111.3 * Math.cos(a0 * Math.PI / 180))
+      const n = Math.max(1, Math.ceil(km / 4))
+      for (let j = 0; j <= n; j++) near = Math.min(near, boxKm(b, a0 + (a1 - a0) * j / n, lon[k] + dl * j / n))
+    }
+    if (near <= TRACK_HALF_KM) out.push({ pass: p, sure: near <= TRACK_SURE_KM })
+  })
+  return out
+}
+// the passes near the box's edge, checked for the cycle shown: the answer for
+// one box and cycle at a time, worked out once the box has stopped moving
+let edge = { key: '', ok: null }, edgeTimer = 0
+const edgeKey = (b, c) => `${c}:${b.S},${b.N},${b.W},${b.E}`
+function checkEdge(b, c, ps) {
+  const key = edgeKey(b, c)
+  if (edge.key === key) return
+  edge = { key, ok: null }
+  clearTimeout(edgeTimer)
+  edgeTimer = setTimeout(async () => {
+    const ok = new Set()
+    await Promise.all(ps.map(async (p) => {
+      const e = BY_KEY.get(`${c}:${p}`)
+      // not in this cycle: kept, and listed as missing
+      if (!e || await dlOverview(e, b).catch(() => null)) ok.add(p)
+    }))
+    if (edge.key === key) { edge.ok = ok; dlUpdate() }
+  }, 300)
+}
+
+// the tab's state: which passes, the box, and whether a download can start
+const multiPass = () => aoiOn() && el('dl-mpass').checked
+// the cycle shown: the pass's, or the composite's (Multiple passes only)
+const dlCycle = () => viewedPass()?.cycle ?? (multiPass() && isComposite() ? +cycleSel.value : null)
+const dlRange = () => {
+  const c = dlCycle()
+  if (!el('dl-multi').checked) return [c, c]
+  const c0 = +el('dl-c0').value, c1 = +el('dl-c1').value
+  return c0 > c1 ? [c1, c0] : [c0, c1]
+}
+function dlUpdate() {
+  aoiDraw()
+  const e = viewedPass(), b = aoiOn() ? aoiBounds() : null, c = dlCycle()
+  if (multiPass() && !tracks) loadTracks()
+  el('dl-pass').textContent = multiPass() && c != null ? `cycle ${c}, the passes crossing the box`
+    : e ? `cycle ${e.cycle}, pass ${e.pass}\n${fmt(e.time_start).slice(0, 16)} UTC`
+      : 'Open a single pass first: View tab, view "single pass", then pick the cycle and pass.'
+  el('dl-coords').hidden = !aoiOn()
+  el('dl-mpass-row').hidden = !aoiOn()
+  if (aoiOn() && b && !aoiTyped && !el('dl-coords').contains(document.activeElement)) {
+    el('dl-s').value = b.S; el('dl-n').value = b.N; el('dl-w').value = b.W; el('dl-e').value = b.E
+  }
+  el('dl-area').textContent = !aoiOn() ? 'whole pass'
+    : b ? '' : 'the box is off the map'
+  el('dl-cycles').hidden = !el('dl-multi').checked
+  const list = dlList(b)
+  let note = ''
+  if (c != null && (multiPass() || el('dl-multi').checked)) {
+    if (list.pending) note = 'finding the passes…'
+    else if (list.nums.length) {
+      // missing: a pass number with no data in some cycles of the range
+      const [c0, c1] = dlRange(), missing = []
+      for (const p of list.nums) {
+        const cs = []
+        for (let k = c0; k <= c1; k++) if (!BY_KEY.has(`${k}:${p}`)) cs.push(k)
+        if (cs.length) missing.push(multiPass() ? `pass ${p} in cycle${cs.length > 1 ? 's' : ''} ${spans(cs)}`
+                                              : `cycle${cs.length > 1 ? 's' : ''} ${spans(cs)}`)
+      }
+      note = `${list.passes.length} file${list.passes.length === 1 ? '' : 's'}` +
+             (multiPass() ? `: pass${list.nums.length > 1 ? 'es' : ''} ${list.nums.join(', ')}` : '') +
+             (missing.length ? `\nmissing: ${missing.join('; ')}` : '')
+    } else if (multiPass() && b) note = 'no pass crosses the box'
+  }
+  el('dl-cyc-note').textContent = note
+  el('dl-go').disabled = dlBusy || (aoiOn() && !b) || !list.passes.length || !!list.pending
+}
+// 49, 50, 51, 53 -> "49–51, 53"
+function spans(ns) {
+  const out = []
+  for (let i = 0; i < ns.length; i++) {
+    let j = i
+    while (j + 1 < ns.length && ns[j + 1] === ns[j] + 1) j++
+    out.push(j > i ? `${ns[i]}–${ns[j]}` : `${ns[i]}`)
+    i = j
+  }
+  return out.join(', ')
+}
+// the passes to download, oldest first: the one on screen, or every pass
+// crossing the box (Multiple passes), in the cycle shown or in each cycle of
+// the range that has it (Multiple cycles). nums: the pass numbers.
+function dlList(b) {
+  const c = dlCycle(), e = viewedPass()
+  if (c == null) return { nums: [], passes: [] }
+  let nums = e ? [e.pass] : []
+  if (multiPass()) {
+    if (!tracks || !b) return { nums: [], passes: [], pending: !tracks }
+    const found = passesInBox(b), maybe = found.filter((x) => !x.sure).map((x) => x.pass)
+    if (maybe.length) {
+      checkEdge(b, c, maybe)
+      if (!edge.ok) return { nums: [], passes: [], pending: true }
+    }
+    nums = found.filter((x) => x.sure || edge.ok.has(x.pass)).map((x) => x.pass)
+  }
+  const [c0, c1] = dlRange(), passes = []
+  for (let k = c0; k <= c1; k++) for (const p of nums) { const x = BY_KEY.get(`${k}:${p}`); if (x) passes.push(x) }
+  return { nums, passes: passes.sort((x, y) => x.time_start - y.time_start) }
+}
+el('dl-mpass').onchange = () => dlUpdate()
+el('dl-multi').onchange = () => {
+  const c = dlCycle(), cs = [...byCycle.keys()]
+  for (const id of ['dl-c0', 'dl-c1']) {
+    el(id).min = Math.min(...cs); el(id).max = Math.max(...cs)
+    if (c != null) el(id).value = c
+  }
+  dlUpdate()
+}
+for (const id of ['dl-c0', 'dl-c1']) el(id).oninput = () => dlUpdate()
+
+// ---- download: the pass on screen -> one NetCDF file
+const sizeText = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`)
+const stamp = (s) => fmt(Math.floor(s)).replace(' ', 'T').replace(/[-:]/g, '')        // 20260821T064231
+const iso = (s) => fmt(Math.floor(s)).replace(' ', 'T') + 'Z'
+// one pass -> one NetCDF file, saved; throws when there is nothing to save
+async function dlPass(e, f, status) {
+  {
+    const vars = dlChosen()
+    const names = ['latitude', 'longitude', ...vars]
+    let l0 = 0, l1 = e.num_lines
+    if (f) {
+      status('finding the lines in the box…')
+      const lines = await dlOverview(e, f)
+      if (!lines) throw Object.assign(new Error('this pass does not cross the box'), { miss: true })
+      ;[l0, l1] = lines
+    }
+    const A = Object.fromEntries(await Promise.all([...names, 'time', 'cross_track_distance'].map(async (k) => [k, await arr(k)])))
+    const bytes = (l1 - l0) * NX * names.reduce((s, k) => s + (A[k].dtype === 'uint8' ? 1 : 4), 0)
+    if (bytes > DL_MAX_BYTES) {
+      throw new Error(`up to ${sizeText(bytes)}: ${DL_MAX_BYTES / 1e9} GB at most. ` +
+                      `${f ? 'Use a smaller box' : 'Set an area of interest'} or fewer variables.`)
+    }
+    status(`reading ${(l1 - l0).toLocaleString()} lines at 250 m…`)
+    const got = await Promise.all(names.map((k) => zarr.get(A[k], [e.pass, e.cycle, zarr.slice(l0, l1), null])))
+    const time = await zarr.get(A.time, [e.pass, e.cycle, zarr.slice(l0, l1)])
+    const ctd = await zarr.get(A.cross_track_distance, [e.pass, e.cycle, null])
+    const lat = got[0].data, lon = got[1].data, latFill = A.latitude.attrs._FillValue
+    const ls = A.latitude.attrs.scale_factor, os = A.longitude.attrs.scale_factor
+    // with a box: the lines with a pixel in it; else every line of the pass
+    let a = 0, b = l1 - l0 - 1
+    if (f) {
+      a = -1; b = -1
+      for (let x = 0; x < lat.length; x++) {
+        if (lat[x] !== latFill && dlIn(f, lat[x] * ls, lon[x] * os, 0)) {
+          const r = Math.floor(x / NX)
+          if (a < 0) a = r
+          b = r
+        }
+      }
+      if (a < 0) throw Object.assign(new Error('no pixel of this pass falls in the box'), { miss: true })
+    }
+    const n = b - a + 1
+    // copies (slice): the writer swaps bytes in place
+    const data = got.map((g) => g.data.slice(a * NX, (b + 1) * NX))
+    const t = time.data.slice(a, b + 1), tFirst = t[0], tLast = t[n - 1]   // the writer byte-swaps t
+    // the file's extent, as AVISO's attributes give it (longitude 0-360)
+    let la0 = Infinity, la1 = -Infinity, lo0 = Infinity, lo1 = -Infinity
+    for (let x = 0; x < data[0].length; x++) {
+      if (data[0][x] === latFill) continue
+      la0 = Math.min(la0, data[0][x]); la1 = Math.max(la1, data[0][x])
+      lo0 = Math.min(lo0, data[1][x]); lo1 = Math.max(lo1, data[1][x])
+    }
+    const attrsOf = (x) => Object.fromEntries(Object.entries(x.attrs).filter(([k]) => k !== '_Netcdf4Coordinates'))
+    const global = Object.fromEntries(Object.entries(ROOT_ATTRS).filter(([k, v]) =>
+      !['layout', 'overviews'].includes(k) && ['string', 'number'].includes(typeof v)))
+    const version = ROOT_ATTRS.product_version ?? '3.0'
+    const where = f && `latitude ${f.S} to ${f.N}, longitude ${f.W} to ${f.E}`
+    const blob = writeNetCDF({
+      dims: [['num_lines', n], ['num_pixels', NX]],
+      attrs: {
+        ...global,
+        cdm_data_type: 'Swath', processing_level: 'L3', platform: 'Swot', temporality: e.temporality,
+        time_coverage_start: iso(tFirst), time_coverage_end: iso(tLast),
+        geospatial_lat_min: la0 * ls, geospatial_lat_max: la1 * ls, geospatial_lon_min: lo0 * os, geospatial_lon_max: lo1 * os,
+        history: `${new Date().toISOString()} written in the browser by swot-l3-native's viewer ` +
+                 `(https://github.com/Originaljsx/swot-l3-native): cycle ${e.cycle}, pass ${e.pass}, ` +
+                 (f ? `lines ${l0 + a} to ${l0 + b} of AVISO's file: the lines crossing ${where}, full swath width`
+                   : 'the whole pass'),
+        ...(f ? { subset_box: where, subset_first_line: l0 + a, subset_last_line: l0 + b } : {}),
+      },
+      vars: [
+        { name: 'time', type: 'double', dims: ['num_lines'], attrs: attrsOf(A.time), data: t },
+        { name: 'cross_track_distance', type: 'double', dims: ['num_pixels'], attrs: attrsOf(A.cross_track_distance), data: ctd.data.slice() },
+        ...names.map((k, i) => {
+          const u8 = A[k].dtype === 'uint8'
+          return { name: k, type: u8 ? 'byte' : 'int', dims: ['num_lines', 'num_pixels'], data: data[i],
+                   attrs: { ...attrsOf(A[k]), ...(u8 ? { _Unsigned: 'true' } : {}) } }
+        }),
+      ],
+    })
+    const pad = (x) => String(x).padStart(3, '0')
+    const name = `SWOT_L3_LR_SSH_Unsmoothed_${pad(e.cycle)}_${pad(e.pass)}_${stamp(tFirst)}_${stamp(tLast)}_v${version}` +
+                 (f ? `_lat${f.S}_${f.N}_lon${f.W}_${f.E}` : '') + '.nc'
+    const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name })
+    document.body.append(link); link.click(); link.remove()
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+  }
+}
+// the files of dlList: one per pass, same box. The box is the one set when
+// Download was clicked. With Multiple passes, a pass whose track came near
+// the box but whose pixels miss it is skipped.
+async function dlGo() {
+  const f = aoiOn() ? aoiBounds() : null
+  const { passes } = dlList(f)
+  if (!passes.length || (aoiOn() && !f)) return
+  dlBusy = true
+  dlUpdate()
+  const status = (t) => { el('dl-status').textContent = t }
+  const many = passes.length > 1, failed = []
+  for (const [k, x] of passes.entries()) {
+    const tag = many ? `cycle ${x.cycle} pass ${x.pass} (${k + 1} of ${passes.length}): ` : ''
+    try {
+      await dlPass(x, f, (t) => status(tag + t))
+    } catch (err) {
+      if (err.miss && multiPass()) continue
+      console.error(err)
+      failed.push(many ? `cycle ${x.cycle} pass ${x.pass}: ${err.message}` : err.message)
+    }
+  }
+  // saved files: the browser shows them; only what failed is reported
+  status(!failed.length ? '' : many ? `not downloaded:\n${failed.join('\n')}` : `download failed: ${failed[0]}`)
+  dlBusy = false
+  dlUpdate()
+}
+el('dl-go').onclick = dlGo
+
+// ---------- start ----------
+applyVarDefaults()
+showFlowRow()
+if (curProj === 'globe') setProjection('globe')
+// the linked cycle, else the newest; the linked pass, else the cycle's first
+cycleSel.value = byCycle.has(+params.get('cycle')) ? +params.get('cycle') : Math.max(...byCycle.keys())
+const start = BY_KEY.get(`${cycleSel.value}:${params.get('pass')}`) ?? byCycle.get(+cycleSel.value)[0]
+fillPasses(cycleSel.value)
+showRows()
+if (isComposite()) showComposite()
+else if (isDay()) { attachDeck(); passSel.disabled = cycleSel.disabled = true; showDay() }
+else { attachDeck(); show(start) }
+if (params.get('tab') === 'data') setTab(true)
+window.__ready = true
+window.__map = map
+window.__stars = stars
+</script>
+</body>
+</html>
