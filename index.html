@@ -1650,9 +1650,14 @@ el('dl-go').onclick = dlGo
 // range and colormap are the View tab's, the extent is the box.
 // Sources: the pass on screen (native swath) or one cycle composite
 // (ascending or descending, not both stacked).
-// FIG_VARS: the variables a figure can be made of, with the plot's units.
+// The figure is of the variable on screen. FIG_VARS: the variables a figure
+// can be made of (not the current), with the plot's title, colorbar label and
+// unit scale (m -> cm).
 const FIG_VARS = {
   ssha_unfiltered: { title: 'Sea surface height anomaly', cbar: "$\\eta'$ (cm)", scale: 100 },
+  adt:             { title: 'Absolute dynamic topography', cbar: 'ADT (cm)', scale: 100 },
+  sigma0:          { title: 'Radar backscatter', cbar: '$\\sigma_0$', scale: 1 },        // as F1's panel (b)
+  internal_tide:   { title: 'Internal tide (HRET22)', cbar: 'internal tide (cm)', scale: 100 },
 }
 const FIG_MAX_PX = 8e6                 // native pixels read for a figure, at most
 const FIG_MAX_CELLS = 50e6             // composite cells read for a figure, at most (browser memory)
