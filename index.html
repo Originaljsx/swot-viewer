@@ -41,7 +41,8 @@
   #panel fieldset { border: 1px solid #444; border-radius: 4px; margin: 10px 0 0; padding: 4px 8px 8px; }
   #panel label.dlv { margin-top: 3px; }
   #datatab input[type=date] { color-scheme: dark; }
-  #dl-status { color: #9fd; font-size: 11px; margin-top: 6px; white-space: pre-wrap; }
+  #dl-status, #fig-status { color: #9fd; font-size: 11px; margin-top: 6px; white-space: pre-wrap; }
+  #fig-go[hidden] { display: none; }
   .tabs { display: flex; gap: 4px; margin-top: 8px; }
   #dl-pass { margin-top: 8px; color: #fc6; white-space: pre-wrap; }
   #dl-area { margin-top: 4px; color: #ccc; white-space: pre-wrap; }
@@ -223,6 +224,8 @@
     <div id="dl-vars"></div>
     <button type="button" id="dl-go" class="dlbtn">Download</button>
     <div id="dl-status"></div>
+    <button type="button" id="fig-go" class="dlbtn" hidden>Create figure</button>
+    <div id="fig-status"></div>
   </div>
 </div>
 <script>
@@ -278,9 +281,8 @@ const VARS = {
   ssha_unfiltered: { label: 'SSHA', src: ['ssha_unfiltered'], clim: [-0.3, 0.3], cmap: 'RdBu_r', range: [-1, 1], step: 0.01, units: 'm' },
   adt:             { label: 'ADT', src: ['ssha_unfiltered', 'mdt'], clim: [-1.5, 1.5], cmap: 'turbo', range: [-2, 2], step: 0.05, units: 'm' },
   sigma0:          { label: 'sigma0', src: ['sigma0'], clim: [5, 30], cmap: 'greys', range: [0, 60], step: 1, units: '' },
-  // AVISO's HRET22 model, already removed from SSHA; stored from cycle 55 on
-  internal_tide:   { label: 'Internal tide (HRET22)', src: ['internal_tide'], clim: [-0.01, 0.01], cmap: 'RdBu_r', range: [-0.05, 0.05], step: 0.002, units: 'm',
-                     since: 55 },
+  // AVISO's HRET22 model, already removed from SSHA
+  internal_tide:   { label: 'Internal tide (HRET22)', src: ['internal_tide'], clim: [-0.01, 0.01], cmap: 'RdBu_r', range: [-0.05, 0.05], step: 0.002, units: 'm' },
   // absolute geostrophic velocity (from ssha_filtered + the MDT's mean
   // currents), drawn together: colour = speed, particles = direction
   current:         { label: 'Geostrophic current (ugos, vgos)', src: ['ugos_filtered', 'vgos_filtered'], vector: true, bar: 'current speed',
@@ -681,9 +683,8 @@ function describe() {
   if (!shown.length) return
   // the pass and its time are in the menus and under the slider; only say
   // why a current view is empty
-  const cur = shown[0], v = VARS[cur.varName]
-  el('meta').textContent = cur.vec && !cur.vec.nValid ? 'no ugos/vgos in this pass (stored from cycle 54 on)'
-    : cur.empty && v.since ? `no ${v.label} in this pass (stored from cycle ${v.since} on)` : ''
+  const cur = shown[0]
+  el('meta').textContent = cur.vec && !cur.vec.nValid ? 'no ugos/vgos in this pass' : ''
   el('perf').textContent = ''
 }
 
@@ -801,7 +802,7 @@ async function showCompositeCurrents() {
   el('perf').textContent = 'loading currents…'
   try { await field.load(keys) } catch (e) { console.error(e); el('perf').textContent = 'load error (see console)'; return }
   if (id !== currentLoad || !isComposite() || !flowOn()) return
-  el('perf').textContent = field.nValid ? '' : `no ugos/vgos in cycle ${cycle} (stored from cycle 54 on)`
+  el('perf').textContent = field.nValid ? '' : `no ugos/vgos in cycle ${cycle}`
   if (currents.field === field) currents.refresh(); else currents.setField(field)
 }
 map.on('moveend', () => showCompositeCurrents())
@@ -817,8 +818,7 @@ async function showComposite() {
   const suffixes = COMP_SUFFIXES[viewSel.value]
   renderCurrents()                   // particles off unless the current is chosen
   const selector = { cycle: { selected: +cycleSel.value, type: 'index' } }
-  el('meta').textContent = VARS[v].since && +cycleSel.value < VARS[v].since   // the cycle and view are in the menus
-    ? `no ${VARS[v].label} in cycle ${cycleSel.value} (stored from cycle ${VARS[v].since} on)` : ''
+  el('meta').textContent = ''                  // the cycle and view are in the menus
   el('readout').textContent = 'click for the level-0 cell value'
   saveUrl()
   if (VARS[v].vector) {
@@ -1482,6 +1482,7 @@ function dlUpdate() {
   }
   el('dl-cyc-note').textContent = note
   el('dl-go').disabled = dlBusy || (aoiOn() && !b) || !list.passes.length || !!list.pending
+  figUpdate(b)
 }
 // 49, 50, 51, 53 -> "49–51, 53"
 function spans(ns) {
@@ -1640,6 +1641,137 @@ async function dlGo() {
   dlUpdate()
 }
 el('dl-go').onclick = dlGo
+
+// ---- "Create figure": the area of interest as a PNG, saved right away
+// Panel (a) of F1_v115.py (SSHA on a cartopy PlateCarree map), drawn by
+// figure.py in Pyodide: Python, matplotlib and cartopy running in the
+// browser, loaded on the first click only (~40 MB, then cached). The viewer
+// reads the data as for the map and hands figure.py plain arrays; the colour
+// range and colormap are the View tab's, the extent is the box.
+// Sources: the pass on screen (native swath) or one cycle composite
+// (ascending or descending, not both stacked).
+// FIG_VARS: the variables a figure can be made of, with the plot's units.
+const FIG_VARS = {
+  ssha_unfiltered: { title: 'Sea surface height anomaly', cbar: "$\\eta'$ (cm)", scale: 100 },
+}
+const FIG_MAX_PX = 8e6                 // native pixels read for a figure, at most
+const FIG_MAX_CELLS = 50e6             // composite cells read for a figure, at most (browser memory)
+const PYODIDE = 'https://cdn.jsdelivr.net/pyodide/v314.0.7/full/'
+let figBusy = false, figMsg = '', python = null       // figMsg: the last figure's outcome
+const figSource = () => viewedPass() ? 'pass' : ['_cyc_asc', '_cyc_desc'].includes(viewSel.value) ? viewSel.value : null
+function figUpdate(b) {
+  el('fig-go').hidden = !aoiOn()
+  const why = !aoiOn() || figBusy ? ''
+    : !FIG_VARS[varSel.value] ? `Figures: ${Object.keys(FIG_VARS).map((k) => VARS[k].label).join(', ')} only for now (View tab, variable).`
+    : !figSource() ? 'Figures: single pass, or the ascending or the descending composite.' : ''
+  if (!figBusy) el('fig-status').textContent = why || figMsg
+  el('fig-go').disabled = figBusy || !b || !!why
+}
+// Pyodide with numpy, matplotlib, cartopy and figure.py, once
+function loadPython() {
+  python ??= (async () => {
+    const { loadPyodide } = await import(PYODIDE + 'pyodide.mjs')
+    const py = await loadPyodide({ indexURL: PYODIDE })
+    const [, code, coast] = await Promise.all([
+      py.loadPackage(['numpy', 'matplotlib', 'cartopy']),
+      fetch(new URL('figure.py', import.meta.url)).then((r) => r.text()),
+      fetch(new URL('ne_10m_coastline.zip', import.meta.url)).then((r) => r.arrayBuffer()),
+    ])
+    py.runPython(code)
+    py.globals.get('install_coastline')(new Uint8Array(coast))
+    return py
+  })()
+  python.catch(() => { python = null })
+  return python
+}
+// the pass on screen: the native lines crossing the box, as the download reads them
+async function figPassData(e, f, v) {
+  const lines = await dlOverview(e, f)
+  if (!lines) throw new Error('this pass does not cross the box')
+  const [l0, l1] = lines
+  if ((l1 - l0) * NX > FIG_MAX_PX) throw new Error('the box is too large for a figure: make it smaller')
+  const names = ['latitude', 'longitude', ...VARS[v].src]
+  const A = Object.fromEntries(await Promise.all([...names, 'time'].map(async (k) => [k, await arr(k)])))
+  const got = await Promise.all(names.map((k) => zarr.get(A[k], [e.pass, e.cycle, zarr.slice(l0, l1), null])))
+  const time = await zarr.get(A.time, [e.pass, e.cycle, zarr.slice(l0, l1)])
+  const [lat, lon, ...vals] = decodeAll(A, names, got)
+  const t = fmt(time.data[time.data.length >> 1])             // the middle line, as F1
+  const pad = (x) => String(x).padStart(3, '0')
+  return {
+    kind: 'swath', lat, lon, values: combine(vals, VARS[v]), ny: l1 - l0, nx: NX,
+    title: `${FIG_VARS[v].title}, 250 m\n${t} UTC`,
+    suptitle: `SWOT L3 Unsmoothed   pass ${pad(e.pass)}   cycle ${pad(e.cycle)}   ${t.slice(0, 10)}`,
+    name: `SWOT_L3_LR_SSH_Unsmoothed_${pad(e.cycle)}_${pad(e.pass)}_${stamp(e.time_start)}`,
+  }
+}
+// one cycle composite: the cells of the box, always from level 0 (0.0025 deg),
+// never a coarser level (user's request 2026-11-02)
+async function figCompData(suffix, f, v, cycle) {
+  if (!compRoot) { compStore = await IcechunkStore.open(COMP); compRoot = zarr.root(compStore) }
+  const a = await compArr(`0/${v}${suffix}`)
+  const [, ny, nx] = a.shape, res = 360 / nx
+  const cells = Math.ceil((f.N - f.S) / res) * Math.ceil(f.width / res)
+  if (cells > FIG_MAX_CELLS) {
+    throw new Error(`the box is ${(cells / 1e6).toFixed(0)} M cells at 0.0025°, ${FIG_MAX_CELLS / 1e6} M at most: make it smaller`)
+  }
+  const iy0 = Math.max(0, Math.floor((f.S + 90) / res)), iy1 = Math.min(ny, Math.ceil((f.N + 90) / res))
+  const ix0 = Math.floor(((((f.W + 180) % 360) + 360) % 360) / res), w = Math.min(nx, Math.ceil(f.width / res) + 1)
+  // across the antimeridian: two reads, east of it after west of it
+  const parts = ix0 + w <= nx ? [[ix0, ix0 + w]] : [[ix0, nx], [0, ix0 + w - nx]]
+  const got = await Promise.all(parts.map(([x0, x1]) => zarr.get(a, [cycle, zarr.slice(iy0, iy1), zarr.slice(x0, x1)])))
+  const h = iy1 - iy0, values = new Float32Array(h * w)
+  let off = 0
+  for (const [k, g] of got.entries()) {
+    const vals = unpack(a, g), pw = parts[k][1] - parts[k][0]
+    for (let r = 0; r < h; r++) values.set(vals.subarray(r * pw, (r + 1) * pw), r * w + off)
+    off += pw
+  }
+  const x0 = -180 + ix0 * res, y0 = -90 + iy0 * res
+  const ps = byCycle.get(cycle) ?? []
+  const dir = suffix === '_cyc_asc' ? 'ascending' : 'descending'
+  const pad = (x) => String(x).padStart(3, '0')
+  const span = ps.length ? `${fmt(ps[0].time_start).slice(0, 10)} to ${fmt(ps.at(-1).time_start).slice(0, 10)}` : ''
+  return {
+    kind: 'grid', values, ny: h, nx: w, extent: [x0, x0 + w * res, y0, y0 + h * res],
+    title: `${FIG_VARS[v].title}\n${span}`,
+    suptitle: `SWOT L3 Unsmoothed   cycle ${pad(cycle)}   ${dir} composite`,
+    name: `SWOT_L3_LR_SSH_Unsmoothed_${pad(cycle)}${suffix}`,
+  }
+}
+async function figGo() {
+  const f = aoiBounds(), src = figSource(), v = varSel.value
+  if (!f || !src || !FIG_VARS[v]) return
+  // the View tab's settings at the click
+  const vmin = parseFloat(cmin.value), vmax = parseFloat(cmax.value), cmapName = cmapSel.value
+  figBusy = true
+  dlUpdate()
+  const status = (t) => { el('fig-status').textContent = t }
+  figMsg = ''
+  const t0 = performance.now()
+  try {
+    const first = !python
+    status(first ? 'loading Python, matplotlib and cartopy (first time only)…' : 'reading the data…')
+    const [py, d] = await Promise.all([loadPython(), src === 'pass' ? figPassData(viewedPass(), f, v) : figCompData(src, f, v, +cycleSel.value)])
+    if (!d.values.some(Number.isFinite)) throw new Error(`no ${VARS[v].label} in the box`)
+    status('drawing…')
+    await new Promise((r) => setTimeout(r, 0))            // let the status show before Python blocks
+    const spec = { ...d, box: { S: f.S, N: f.N, W: f.W, width: f.width }, scale: FIG_VARS[v].scale, cbar: FIG_VARS[v].cbar,
+                   vmin, vmax, cmap: cmapName, stops: COLORMAPS[cmapName] }
+    const fn = py.globals.get('make_figure'), out = fn(spec), png = out.toJs()
+    out.destroy(); fn.destroy()
+    const name = `${d.name}_${v}_lat${f.S}_${f.N}_lon${f.W}_${f.E}.png`
+    const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([png], { type: 'image/png' })), download: name })
+    document.body.append(link); link.click(); link.remove()
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+    figMsg = `saved in ${((performance.now() - t0) / 1000).toFixed(1)} s`
+  } catch (err) {
+    console.error(err)
+    figMsg = `figure failed: ${err.message}`
+  }
+  figBusy = false
+  dlUpdate()
+}
+el('fig-go').onclick = figGo
 
 // ---------- start ----------
 applyVarDefaults()
