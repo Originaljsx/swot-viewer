@@ -44,6 +44,33 @@
   #dl-status, #fig-status { color: #9fd; font-size: 11px; margin-top: 6px; white-space: pre-wrap; }
   #fig-go[hidden] { display: none; }
   .tabs { display: flex; gap: 4px; margin-top: 8px; }
+  /* "Go to": typed request -> place, cycle, variable, view (ask.js) */
+  #askbox {
+    position: absolute; right: 52px; bottom: 30px; z-index: 10;
+    background: rgba(0,0,0,.8); color: #eee; padding: 10px 12px; border-radius: 6px;
+    font-size: 12px; width: min(320px, calc(100vw - 80px));
+    max-height: calc(100vh - 60px); overflow-y: auto; box-sizing: border-box;
+  }
+  #askbox[hidden] { display: none; }
+  #askbox label { display: block; margin-top: 8px; }
+  #askbox input, #askbox select { width: 100%; box-sizing: border-box; }
+  #askbox .row { display: flex; gap: 6px; }
+  #askbox .hint { margin-top: 6px; color: #aaa; }
+  #askclose { font: inherit; cursor: pointer; color: #eee; background: #222; border: 1px solid #555;
+    border-radius: 4px; padding: 0 7px; font-size: 14px; line-height: 1.3; }
+  .maplibregl-ctrl button.ask-btn.active { background: #2563eb; }
+  .maplibregl-ctrl button.ask-btn.active svg { stroke: #fff; }
+  #askform { display: flex; gap: 4px; margin-top: 8px; }
+  #askform input { flex: 1; }
+  #askform button { font: inherit; cursor: pointer; }
+  #askmsg { margin-top: 4px; color: #9fd; white-space: pre-wrap; }
+  #askmsg:empty { display: none; }
+  #askmsg.err { color: #f99; }
+  #askset { margin-top: 4px; color: #ccc; }
+  #askset summary { cursor: pointer; }
+  #askset .note { margin-top: 6px; font-size: 11px; color: #aaa; }
+  #askset button { font: inherit; cursor: pointer; margin-top: 6px; }
+  #askbase-row[hidden] { display: none; }
   #dl-pass { margin-top: 8px; color: #fc6; white-space: pre-wrap; }
   #dl-area { margin-top: 4px; color: #ccc; white-space: pre-wrap; }
   #dl-area:empty { display: none; }
@@ -115,6 +142,42 @@
   <i data-corner="nw"></i><i data-corner="ne"></i><i data-corner="sw"></i><i data-corner="se"></i>
 </div>
 <button type="button" id="showpanel" title="Show the panel" hidden>&#9776;</button>
+<div id="askbox" hidden>
+  <div class="phead"><b>Go to</b>
+    <button type="button" id="askclose" title="Close">&times;</button></div>
+  <div class="hint">Type a place, feature, cycle, date or variable, e.g. “Gulf Stream at the Charleston Bump, cycle 49”.</div>
+  <form id="askform" autocomplete="off">
+    <input id="askq" type="text" placeholder="go to… e.g. Charleston Bump, cycle 49" />
+    <button type="submit" id="askgo">Go</button>
+  </form>
+  <div id="askmsg"></div>
+  <details id="askset">
+    <summary>model for “go to” (your own key)</summary>
+    <label>provider
+      <select id="askprov">
+        <option value="anthropic">Anthropic (Claude)</option>
+        <option value="openai">OpenAI-compatible (OpenAI, OpenRouter, Ollama…)</option>
+      </select>
+    </label>
+    <label id="askbase-row">base URL
+      <input id="askbase" type="url" placeholder="https://api.openai.com/v1" />
+    </label>
+    <label>model
+      <input id="askmodel" type="text" />
+    </label>
+    <label>API key
+      <input id="askkey" type="password" placeholder="not needed for a local Ollama" />
+    </label>
+    <div class="row">
+      <button type="button" id="asksave">save</button>
+      <button type="button" id="askforget">forget key</button>
+    </div>
+    <div class="note">Your key is kept only in this browser and sent only to the provider
+      you choose. This site has no server and never sees it. You pay your provider for
+      what you use (each question is a small request).
+      Local Ollama: start it with OLLAMA_ORIGINS set to this site's address.</div>
+  </details>
+</div>
 <div id="panel">
   <div class="phead"><b>SWOT L3 Unsmoothed 250 m</b>
     <button type="button" id="hidepanel" title="Hide the panel">&lsaquo;</button></div>
@@ -254,6 +317,7 @@ import { ZarrLayer } from 'https://esm.sh/@carbonplan/zarr-layer@0.6.0'
 import { SwathLayer, buildBlocks } from './swath-layer.js'
 import { CurrentOverlay, SwathField, MultiField, CompositeField, makeLut } from './currents.js'
 import { StarBackground } from './stars.js'
+import { ask, loadSettings, saveSettings, forgetSettings, keyOf, DEFAULTS as ASK_DEFAULTS } from './ask.js'
 
 const COLORMAPS = {
   RdBu_r:  ['#053061','#2166ac','#4393c3','#92c5de','#d1e5f0','#f7f7f7',
@@ -1037,6 +1101,134 @@ function saveUrl(entry = shown.length === 1 && !isDay() ? shown[0].entry : null)
   history.replaceState(null, '', `?${q}`)
 }
 map.on('moveend', () => saveUrl())
+
+// ---------- "go to": typed request -> settings (ask.js) ----------
+// The visitor's own model turns "Charleston Bump, cycle 49" into place,
+// zoom, cycle, variable and view; every value is checked here before use.
+const askSettings = loadSettings()
+const askUi = () => {
+  const p = el('askprov').value
+  el('askbase-row').hidden = p !== 'openai'
+  el('askmodel').value = askSettings[p]?.model ?? ''
+  el('askmodel').placeholder = p === 'openai' ? 'model name your provider lists' : ASK_DEFAULTS.anthropic.model
+  el('askbase').value = askSettings.openai?.base ?? ASK_DEFAULTS.openai.base
+  el('askkey').value = askSettings[p]?.key ?? ''
+}
+el('askprov').value = askSettings.provider ?? 'anthropic'
+askUi()
+// the fields on screen belong to provider p (the one they were filled for)
+const askRead = (p = el('askprov').value) => {
+  askSettings.provider = p
+  askSettings[p] = { ...(askSettings[p] ?? {}), model: el('askmodel').value.trim(), key: el('askkey').value.trim() }
+  if (p === 'openai') askSettings.openai.base = el('askbase').value.trim()
+}
+const askSay = (text, err = false) => { el('askmsg').textContent = text; el('askmsg').className = err ? 'err' : '' }
+el('askprov').onchange = () => {
+  askRead(askSettings.provider ?? 'anthropic')     // save the fields under the provider they were for
+  askSettings.provider = el('askprov').value
+  askUi()
+}
+el('asksave').onclick = () => { askRead(); saveSettings(askSettings); askSay('settings saved in this browser') }
+el('askforget').onclick = () => {
+  forgetSettings()
+  for (const p of ['anthropic', 'openai']) if (askSettings[p]) delete askSettings[p].key
+  el('askkey').value = ''
+  askSay('keys removed from this browser')
+}
+function askContext() {
+  const c = map.getCenter()
+  const iso = (s) => fmt(s).slice(0, 10)
+  return {
+    cycles: [...byCycle.entries()].map(([cycle, ps]) => ({
+      cycle, start: iso(Math.min(...ps.map((p) => p.time_start))), end: iso(Math.max(...ps.map((p) => p.time_start))),
+    })),
+    days_available: { first: fmtDay(DAYS[0]), last: fmtDay(DAYS[DAYS.length - 1]) },
+    variables: Object.entries(VARS).map(([id, v]) => ({ id, name: v.label, units: v.units })),
+    views: [...viewSel.options].map((o) => ({ id: o.value, name: o.text })),
+    current: {
+      lat: +c.lat.toFixed(3), lon: +c.lng.toFixed(3), zoom: +map.getZoom().toFixed(1),
+      cycle: +cycleSel.value, variable: varSel.value, view: viewSel.value,
+      pass: viewSel.value === 'pass' ? BY_KEY.get(passSel.value)?.pass ?? null : null,
+    },
+  }
+}
+const num = (x) => typeof x === 'number' && Number.isFinite(x)
+function applyAsk(a) {
+  const notes = []
+  if (a.variable != null) {
+    if (VARS[a.variable]) { varSel.value = a.variable; applyVarDefaults(); showFlowRow() }
+    else notes.push(`no variable "${a.variable}"`)
+  }
+  if (typeof a.flow === 'boolean') flowBox.checked = a.flow
+  if (a.view != null) {
+    if (VIEWS.includes(a.view)) viewSel.value = a.view
+    else notes.push(`no view "${a.view}"`)
+  }
+  if (a.cycle != null) {
+    if (byCycle.has(a.cycle)) {
+      if (+cycleSel.value !== a.cycle) { cycleSel.value = a.cycle; fillPasses(a.cycle) }
+    } else {
+      const cs = [...byCycle.keys()]
+      notes.push(`cycle ${a.cycle} is not in the store (cycles ${Math.min(...cs)}–${Math.max(...cs)})`)
+    }
+  }
+  if (a.pass != null) {
+    const e = BY_KEY.get(`${cycleSel.value}:${a.pass}`)
+    if (e) passSel.value = key(e); else notes.push(`no pass ${a.pass} in cycle ${cycleSel.value}`)
+  }
+  if (a.date != null) {
+    const i = DAYS.indexOf(dayOf(Date.parse(a.date) / 1000 - EPOCH / 1000))
+    if (i >= 0) daySlider.value = i; else notes.push(`no passes on ${a.date}`)
+  }
+  if (num(a.lat) && num(a.lon) && Math.abs(a.lat) <= 90) {
+    const z = num(a.zoom) ? Math.min(Math.max(a.zoom, 0), 14) : map.getZoom()
+    map.flyTo({ center: [((a.lon + 540) % 360) - 180, a.lat], zoom: z })
+  } else if (num(a.zoom)) map.zoomTo(Math.min(Math.max(a.zoom, 0), 14))
+  viewSel.onchange()                    // one reload with everything applied
+  return notes
+}
+el('askform').onsubmit = async (e) => {
+  e.preventDefault()
+  const text = el('askq').value.trim()
+  if (!text) return
+  askRead()
+  if (askSettings.provider === 'anthropic' && !keyOf(askSettings)) {
+    el('askset').open = true
+    askSay('add your own API key below (or choose another provider)', true)
+    return
+  }
+  saveSettings(askSettings)
+  el('askgo').disabled = true
+  askSay('asking your model…')
+  try {
+    const a = await ask(askSettings, text, askContext())
+    const notes = applyAsk(a)
+    askSay([a.reply, ...notes].filter(Boolean).join('\n'), notes.length > 0)
+  } catch (err) {
+    console.error(err)
+    askSay(`failed: ${err.message ?? err}`, true)
+  } finally {
+    el('askgo').disabled = false
+  }
+}
+
+// ---------- "go to" button (bottom right): opens/closes the go-to box ----------
+const askBtn = document.createElement('button')
+askBtn.type = 'button'; askBtn.className = 'ask-btn'; askBtn.title = 'Go to: type a place and cycle'
+askBtn.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="1.8" stroke-linejoin="round" style="display:block;margin:auto">' +
+  '<path d="M4 5h16v11H10l-5 4v-4H4z"/><path d="M8 9.5h8M8 12.5h5"/></svg>'
+map.addControl({
+  onAdd() { const d = document.createElement('div'); d.className = 'maplibregl-ctrl maplibregl-ctrl-group'; d.append(askBtn); return d },
+  onRemove() {},
+}, 'bottom-right')
+function setAskBox(open) {
+  el('askbox').hidden = !open
+  askBtn.classList.toggle('active', open)
+  if (open) el('askq').focus()
+}
+askBtn.onclick = () => setAskBox(el('askbox').hidden)
+el('askclose').onclick = () => setAskBox(false)
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && !el('askbox').hidden) setAskBox(false) })
 
 // ---------- ruler ----------
 // The button (bottom right) turns it on; click two points for the distance
