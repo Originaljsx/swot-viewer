@@ -17,24 +17,63 @@ const swathBlock = `\
 layout(std140) uniform swathUniforms {
   vec2 clim;
   float lonShift;
+  float elevation;
+  float zBias;
+  float smoothing;
 } swath;
 `
 const swathUniforms = {
   name: 'swath',
   vs: swathBlock,
   fs: swathBlock,
-  uniformTypes: { clim: 'vec2<f32>', lonShift: 'f32' },
+  uniformTypes: { clim: 'vec2<f32>', lonShift: 'f32', elevation: 'f32', zBias: 'f32', smoothing: 'f32' },
 }
 
 // project_position_to_clipspace is deck.gl's projection: it handles both
 // Web Mercator and the globe, so this shader never needs to know which.
+//
+// 3D (elevation > 0): each vertex is lifted by the values
+// around it, read from the same texture: height = (mean - clim min) *
+// elevation metres, so the bottom of the colour range sits just above the
+// surface. The mean is over (2 * smoothing + 1)^2 texels, each clamped to the
+// colour range, missing ones skipped: single noisy pixels don't become
+// needles, and a vertex just outside the swath takes its neighbours' height
+// instead of dropping to the surface. Only the height is smoothed; the colour
+// is still one SWOT pixel per texel. The fragment shader shades the relief
+// with a light from the north-west.
 const vs = `#version 300 es
 #define SHADER_NAME swath-vertex-shader
+uniform sampler2D dataTexture;
 in vec2 positions;
 in vec2 texCoords;
 out vec2 vUV;
+out vec3 vCommon;
+out vec3 vUp;
+out vec3 vLight;
 void main(void) {
   vec3 p = vec3(positions.x + swath.lonShift, positions.y, 0.0);
+  if (swath.elevation > 0.0) {
+    vec2 texel = 1.0 / vec2(textureSize(dataTexture, 0));
+    float sum = 0.0, n = 0.0;
+    for (int j = -3; j <= 3; j++) {
+      for (int i = -3; i <= 3; i++) {
+        if (float(abs(i)) > swath.smoothing || float(abs(j)) > swath.smoothing) continue;
+        float w = textureLod(dataTexture, texCoords + vec2(i, j) * texel, 0.0).r;
+        if (w > -1.0e29) { sum += clamp(w, swath.clim.x, swath.clim.y); n += 1.0; }
+      }
+    }
+    float h = n > 0.0 ? (sum / n - swath.clim.x) * swath.elevation : 0.0;
+    p.z = 100.0 + swath.zBias + h;
+    // the local up, north and east directions in deck.gl's common space
+    // (flat in Mercator, curved on the globe), for the lighting
+    vec3 c0 = project_position(p);
+    vec3 up = normalize(project_position(p + vec3(0.0, 0.0, 1000.0)) - c0);
+    vec3 north = normalize(project_position(p + vec3(0.0, 0.01, 0.0)) - c0);
+    vec3 east = normalize(project_position(p + vec3(0.01, 0.0, 0.0)) - c0);
+    vCommon = c0;
+    vUp = up;
+    vLight = normalize(1.2 * up + north - east);
+  }
   gl_Position = project_position_to_clipspace(p, vec3(0.0), vec3(0.0));
   vUV = texCoords;
 }
@@ -45,13 +84,22 @@ precision highp float;
 uniform sampler2D dataTexture;
 uniform sampler2D cmapTexture;
 in vec2 vUV;
+in vec3 vCommon;
+in vec3 vUp;
+in vec3 vLight;
 out vec4 fragColor;
 void main(void) {
   float v = texture(dataTexture, vUV).r;
   if (v < -1.0e29) discard;
   float t = clamp((v - swath.clim.x) / (swath.clim.y - swath.clim.x), 0.0, 1.0);
   vec4 c = texture(cmapTexture, vec2(t, 0.5));
-  fragColor = vec4(c.rgb, c.a * layer.opacity);
+  float shade = 1.0;
+  if (swath.elevation > 0.0) {
+    vec3 n = normalize(cross(dFdx(vCommon), dFdy(vCommon)));
+    if (dot(n, vUp) < 0.0) n = -n;
+    shade = 0.45 + 0.55 * max(dot(n, normalize(vLight)), 0.0);
+  }
+  fragColor = vec4(c.rgb * shade, c.a * layer.opacity);
 }
 `
 
@@ -64,6 +112,7 @@ export class SwathLayer extends Layer {
   // would lose the depth comparison to it in patches.
   static defaultProps = {
     blocks: [], clim: [-0.3, 0.3], cmap: ['#000000', '#ffffff'], lonShift: 0,
+    elevation: 0, zBias: 0, smoothing: 2,
     parameters: { cullMode: 'back', depthCompare: 'always' },
   }
 
@@ -126,10 +175,10 @@ export class SwathLayer extends Layer {
   }
 
   draw() {
-    const { clim, lonShift } = this.props
+    const { clim, lonShift, elevation, zBias, smoothing } = this.props
     const { cmapTexture } = this.state
     for (const { model, dataTexture } of this.state.parts) {
-      model.shaderInputs.setProps({ swath: { clim, lonShift, dataTexture, cmapTexture } })
+      model.shaderInputs.setProps({ swath: { clim, lonShift, elevation, zBias, smoothing, dataTexture, cmapTexture } })
       model.draw(this.context.renderPass)
     }
   }

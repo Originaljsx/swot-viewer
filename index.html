@@ -259,6 +259,10 @@
   <label>opacity <span id="opval">100%</span>
     <input id="opacity" type="range" min="0" max="1" step="0.05" value="1" />
   </label>
+  <div id="row3d" class="row">
+    <label><input type="checkbox" id="chk3d" /> 3D</label>
+    <label>height × <input id="exag3d" type="number" min="1000" step="5000" value="20000" style="width:7em" /></label>
+  </div>
   <label>marker (lat, lon)
     <div class="row">
       <input id="mklat" type="number" step="any" placeholder="lat" />
@@ -488,6 +492,8 @@ const map = new maplibregl.Map({
   },
   center: [parseFloat(params.get('lon') ?? 0), parseFloat(params.get('lat') ?? 0)],
   zoom: parseFloat(params.get('zoom') ?? 1.5),
+  pitch: parseFloat(params.get('pitch') ?? 0), bearing: parseFloat(params.get('bearing') ?? 0),
+  maxPitch: params.get('3d') ? 85 : 60,
 })
 // interleaved: deck.gl draws inside MapLibre's own WebGL context, so the
 // swath shares MapLibre's camera and projection (including the globe)
@@ -510,6 +516,20 @@ const stars = new StarBackground(map, new URL('stars.bin', import.meta.url).href
 
 // ---------- controls ----------
 const cycleSel = el('cyclesel'), passSel = el('passsel'), varSel = el('varsel')
+
+// ---------- 3D ----------
+// Single pass and day views (ticking it in a composite opens the pass at the
+// map centre): the swath is lifted by its own value times
+// "height ×" (SSHA's ±0.3 m is invisible at map scale unexaggerated) and
+// shaded. Right-drag or ctrl-drag tilts the map. Turning it on rebuilds
+// the meshes finer (500 m native, every ov8 pixel); changing the multiplier
+// only redraws.
+let elev = 0                  // 3D height multiplier, 0 = flat
+const set3d = () => {
+  elev = el('chk3d').checked ? Math.max(1, parseFloat(el('exag3d').value) || 20000) : 0
+  map.setMaxPitch(elev ? 85 : 60)
+}
+if (parseFloat(params.get('3d')) > 0) { el('chk3d').checked = true; el('exag3d').value = parseFloat(params.get('3d')); set3d() }
 const cmapSel = el('cmap'), cmin = el('cmin'), cmax = el('cmax')
 const cminS = el('cminslider'), cmaxS = el('cmaxslider')
 for (const c of byCycle.keys()) cycleSel.add(new Option(String(c), c))
@@ -636,7 +656,7 @@ async function loadPass(entry, varName) {
   unwrapLon(LON, nOv, OV_NX)
   const src = vals.slice(0, v.src.length), vel = v.vector ? src : vals.slice(v.src.length)
   const val = combine(src, v)
-  const blocks = buildBlocks(val, LAT, LON, nOv, OV_NX, { stride: 4, colStride: 2 })
+  const blocks = buildBlocks(val, LAT, LON, nOv, OV_NX, elev ? { stride: 1, colStride: 1 } : { stride: 4, colStride: 2 })
   // the current's particles run on this ~2 km copy, also when zoomed in
   const vec = vel.length === 2 ? new SwathField(LAT, LON, vel[0], vel[1], nOv, OV_NX) : null
   // each native chunk's footprint, from the overview lines it covers; also
@@ -714,7 +734,7 @@ async function loadChunk(state, box) {
     LON[rows * NX + c] = 2 * lon[e + c] - lon[p + c]
     VAL[rows * NX + c] = val[e + c]
   }
-  const blocks = buildBlocks(VAL, LAT, LON, h, NX, { stride: 8, colStride: 8 })
+  const blocks = buildBlocks(VAL, LAT, LON, h, NX, elev ? { stride: 2, colStride: 2 } : { stride: 8, colStride: 8 })
   return { b: box.b, blocks, lonRange: box.lonRange }
 }
 
@@ -748,7 +768,12 @@ function render() {
     const shifts = curProj === 'globe' ? [0]
       : [0, ...(hi > 180 ? [-360] : []), ...(lo < -180 ? [360] : [])]
     for (const s of shifts) {
-      layers.push(new SwathLayer({ id: `${p.name}-${s}`, blocks: p.blocks, lonShift: s, opacity, clim, cmap }))
+      // 3D: depth-tested, and the coarse copy sits a little lower so the
+      // native chunks drawn over it win
+      const ov = p.name.endsWith('-ov')        // ov8 texels are ~2 km: smooth less
+      const d3 = elev ? { elevation: elev, zBias: ov ? -0.03 * elev : 0, smoothing: ov ? 1 : 2,
+        parameters: { cullMode: 'back', depthCompare: 'less-equal', depthWriteEnabled: true } } : {}
+      layers.push(new SwathLayer({ id: `${p.name}-${s}`, blocks: p.blocks, lonShift: s, opacity, clim, cmap, ...d3 }))
     }
   }
   overlay.setProps({ layers })
@@ -1088,6 +1113,37 @@ const reload = () => {
   if (isComposite()) showComposite(); else if (isDay()) showDay(); else show(BY_KEY.get(passSel.value))
 }
 varSel.onchange = () => { applyVarDefaults(); showFlowRow(); reload() }
+// 3D is drawn on the swath only: ticking it in a composite view switches to
+// single pass
+el('chk3d').onchange = () => {
+  set3d()
+  if (elev && map.getPitch() < 20) map.easeTo({ pitch: 55 })
+  if (!elev && map.getPitch() > 60) map.easeTo({ pitch: 60 })
+  if (elev && isComposite()) passAtCentre().then((k) => {
+    if (k) { cycleSel.value = BY_KEY.get(k).cycle; fillPasses(cycleSel.value); passSel.value = k }
+    viewSel.value = 'pass'; viewSel.onchange()
+  }); else reload()
+  saveUrl()
+}
+// the pass the composite shows nearest the map centre (along the centre's
+// row of cells, up to ~1° each side), as a pass key; null if none
+async function passAtCentre() {
+  try {
+    const c = map.getCenter(), cyc = +cycleSel.value
+    const iy = Math.floor((c.lat + 90) / COMP_RES)
+    const ix = Math.floor(((((c.lng + 180) % 360) + 360) % 360) / COMP_RES)
+    const W = 400, x0 = Math.max(0, ix - W)
+    for (const suf of [...COMP_SUFFIXES[viewSel.value]].reverse()) {     // top layer first
+      const a = await compArr(`0/pass${suf}`)
+      const row = (await zarr.get(a, [cyc, iy, zarr.slice(x0, ix + W + 1)])).data
+      let best = null
+      row.forEach((p, i) => { if (p > 0 && (best === null || Math.abs(x0 + i - ix) < Math.abs(best[1] - ix))) best = [p, x0 + i] })
+      if (best && BY_KEY.has(`${cyc}:${best[0]}`)) return `${cyc}:${best[0]}`
+    }
+  } catch (e) { console.error(e) }
+  return null
+}
+el('exag3d').onchange = () => { if (el('chk3d').checked) { set3d(); render(); saveUrl() } }
 flowBox.onchange = () => { saveUrl(); reload() }
 addEventListener('keydown', (e) => {
   if (['INPUT', 'SELECT'].includes(e.target.tagName) || isComposite()) return
@@ -1110,6 +1166,9 @@ function saveUrl(entry = shown.length === 1 && !isDay() ? shown[0].entry : null)
   q.set('view', viewSel.value)
   q.set('lon', c.lng.toFixed(3)); q.set('lat', c.lat.toFixed(3)); q.set('zoom', map.getZoom().toFixed(2))
   if (curProj === 'globe') q.set('proj', 'globe'); else q.delete('proj')
+  if (elev) q.set('3d', elev); else q.delete('3d')
+  if (map.getPitch() > 0.5) q.set('pitch', map.getPitch().toFixed(0)); else q.delete('pitch')
+  if (Math.abs(map.getBearing()) > 0.5) q.set('bearing', map.getBearing().toFixed(0)); else q.delete('bearing')
   q.delete('fullzoom')
   if (tsPt) q.set('ts', `${tsPt.lat.toFixed(5)},${tsPt.lon.toFixed(5)}`); else q.delete('ts')
   if (marker) { const m = marker.getLngLat(); q.set('mark', `${m.lat.toFixed(5)},${m.lng.toFixed(5)}`) } else q.delete('mark')
