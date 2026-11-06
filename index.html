@@ -45,13 +45,22 @@
   #fig-go[hidden] { display: none; }
   .tabs { display: flex; gap: 4px; margin-top: 8px; }
   /* "Go to": typed request -> place, cycle, variable, view (ask.js) */
-  #askbox {
+  #askbox, #tsbox {
     position: absolute; right: 52px; bottom: 30px; z-index: 10;
     background: rgba(0,0,0,.8); color: #eee; padding: 10px 12px; border-radius: 6px;
     font-size: 12px; width: min(320px, calc(100vw - 80px));
     max-height: calc(100vh - 60px); overflow-y: auto; box-sizing: border-box;
   }
-  #askbox[hidden] { display: none; }
+  #askbox[hidden], #tsbox[hidden] { display: none; }
+  #tsbox { width: min(360px, calc(100vw - 80px)); }
+  #tsbox .hint { margin-top: 6px; color: #aaa; }
+  #tssvg { display: block; width: 100%; height: auto; margin-top: 6px; }
+  #tssvg text { font: 10px monospace; fill: #ccc; }
+  #tssvg circle { cursor: pointer; }
+  #tsclose { font: inherit; cursor: pointer; color: #eee; background: #222; border: 1px solid #555;
+    border-radius: 4px; padding: 0 7px; font-size: 14px; line-height: 1.3; }
+  .maplibregl-ctrl button.ts-btn.active { background: #2563eb; }
+  .maplibregl-ctrl button.ts-btn.active svg { stroke: #fff; }
   #askbox label { display: block; margin-top: 8px; }
   #askbox input, #askbox select { width: 100%; box-sizing: border-box; }
   #askbox .row { display: flex; gap: 6px; }
@@ -142,6 +151,16 @@
   <i data-corner="nw"></i><i data-corner="ne"></i><i data-corner="sw"></i><i data-corner="se"></i>
 </div>
 <button type="button" id="showpanel" title="Show the panel" hidden>&#9776;</button>
+<div id="tsbox" hidden>
+  <div class="phead"><b id="tstitle">Time series</b>
+    <button type="button" id="tsclose" title="Close">&times;</button></div>
+  <div id="tsmsg" class="hint">Click the map to pick a point.</div>
+  <svg id="tssvg" viewBox="0 0 340 170"></svg>
+  <div id="tsinfo" class="hint"></div>
+  <div class="hint">From the cycle composites: one 250&nbsp;m cell, every cycle,
+    <span style="color:#4ea3ff">&#9679; ascending</span> and <span style="color:#ff9f43">&#9679; descending</span>.
+    Time = the pass's start.</div>
+</div>
 <div id="askbox" hidden>
   <div class="phead"><b>Go to</b>
     <button type="button" id="askclose" title="Close">&times;</button></div>
@@ -578,6 +597,7 @@ const maxChunks = () => (isDay() ? 24 : 12)
 let shown = []
 let loadId = 0
 let marker = null             // the typed lat/lon marker (see below)
+let tsPt = null               // the time-series point { lat, lon } (see below)
 let tooMany = false
 
 const decodeAll = (A, names, got) => names.map((k, i) => unpack(A[k], got[i]))
@@ -1097,6 +1117,7 @@ function saveUrl(entry = shown.length === 1 && !isDay() ? shown[0].entry : null)
   q.set('lon', c.lng.toFixed(3)); q.set('lat', c.lat.toFixed(3)); q.set('zoom', map.getZoom().toFixed(2))
   if (curProj === 'globe') q.set('proj', 'globe'); else q.delete('proj')
   q.delete('fullzoom')
+  if (tsPt) q.set('ts', `${tsPt.lat.toFixed(5)},${tsPt.lon.toFixed(5)}`); else q.delete('ts')
   if (marker) { const m = marker.getLngLat(); q.set('mark', `${m.lat.toFixed(5)},${m.lng.toFixed(5)}`) } else q.delete('mark')
   history.replaceState(null, '', `?${q}`)
 }
@@ -1224,7 +1245,7 @@ map.addControl({
 function setAskBox(open) {
   el('askbox').hidden = !open
   askBtn.classList.toggle('active', open)
-  if (open) el('askq').focus()
+  if (open) { closeTs(); el('askq').focus() }
 }
 askBtn.onclick = () => setAskBox(el('askbox').hidden)
 el('askclose').onclick = () => setAskBox(false)
@@ -1250,7 +1271,7 @@ function setRuler(on) {
   map.getCanvas().style.cursor = on ? 'crosshair' : ''
   drawRuler()
 }
-rulerBtn.onclick = () => setRuler(!rulerOn)
+rulerBtn.onclick = () => { if (!rulerOn) setTs(false); setRuler(!rulerOn) }
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && rulerOn) setRuler(false) })
 map.on('click', (e) => {
   if (!rulerOn) return
@@ -1292,12 +1313,132 @@ function drawRuler() {
     `<text x="${m.x + 8}" y="${m.y - 8}">${km.toFixed(km < 100 ? 2 : 1)} km</text>`
 }
 
+// ---------- time series at a point ----------
+// The button (bottom right) turns it on; each map click then plots the
+// chosen variable at that 250 m cell in every cycle, ascending and
+// descending. Read from the cycle composites, <var>_cyc_*[cycle, lat, lon]:
+// one read per array gives all cycles. Each value sits at the start time of
+// the pass that filled the cell. Esc or the button again stops picking; the
+// box stays until closed. The point is kept in the URL (ts=lat,lon).
+let tsOn = false, tsDot = null, tsRun = 0
+const tsBtn = document.createElement('button')
+tsBtn.type = 'button'; tsBtn.className = 'ts-btn'; tsBtn.title = 'Time series at a point'
+tsBtn.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="1.8" stroke-linejoin="round" style="display:block;margin:auto">' +
+  '<path d="M3.5 3.5v17h17"/><path d="M6.5 15l4-5 3.5 3.5 5.5-7"/></svg>'
+map.addControl({
+  onAdd() { const d = document.createElement('div'); d.className = 'maplibregl-ctrl maplibregl-ctrl-group'; d.append(tsBtn); return d },
+  onRemove() {},
+}, 'bottom-right')
+function setTs(on) {
+  tsOn = on
+  tsBtn.classList.toggle('active', on)
+  if (on) { if (rulerOn) setRuler(false); setAskBox(false); el('tsbox').hidden = false }
+  map.getCanvas().style.cursor = on ? 'crosshair' : ''
+}
+function closeTs() {
+  setTs(false)
+  el('tsbox').hidden = true
+  tsDot?.remove(); tsDot = null
+  if (tsPt) { tsPt = null; saveUrl() }
+}
+tsBtn.onclick = () => setTs(!tsOn)
+el('tsclose').onclick = closeTs
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && tsOn) setTs(false) })
+map.on('click', (e) => { if (tsOn) tsAt(e.lngLat.lat, e.lngLat.lng) })
+varSel.addEventListener('change', () => { if (tsPt) tsAt(tsPt.lat, tsPt.lon) })
+
+function tsAt(lat, lon) {
+  lon = ((((lon + 180) % 360) + 360) % 360) - 180
+  tsPt = { lat, lon }
+  el('tsbox').hidden = false
+  if (!tsDot) {
+    const d = document.createElement('div')
+    d.style.cssText = 'width:10px;height:10px;border-radius:50%;background:#22d3ee;border:2px solid #000'
+    tsDot = new maplibregl.Marker({ element: d })
+  }
+  tsDot.setLngLat([lon, lat]).addTo(map)
+  saveUrl()
+  tsRead(lat, lon).catch((err) => { console.error(err); el('tsmsg').textContent = `could not read: ${err.message}` })
+}
+
+async function tsRead(lat, lon) {
+  const run = ++tsRun
+  const v = VARS[varSel.value]
+  el('tstitle').textContent = `${v.vector ? 'Current speed' : v.label}${v.units ? ` (${v.units})` : ''} at ${Math.abs(lat).toFixed(3)}°${lat < 0 ? 'S' : 'N'} ${Math.abs(lon).toFixed(3)}°${lon < 0 ? 'W' : 'E'}`
+  el('tsmsg').textContent = 'reading…'
+  el('tssvg').innerHTML = ''; el('tsinfo').textContent = ''
+  if (!compRoot) { compStore = await IcechunkStore.open(COMP); compRoot = zarr.root(compStore) }
+  const iy = Math.floor((lat + 90) / COMP_RES)
+  const ix = Math.floor((lon + 180) / COMP_RES)
+  const cycles = [...byCycle.keys()].sort((a, b) => a - b)
+  const c0 = cycles[0], c1 = cycles.at(-1) + 1
+  // one array over all cycles at the cell; NaN where no pass covered it
+  const col = async (name) => {
+    const a = await compArr(`0/${name}`)
+    const r = await zarr.get(a, [zarr.slice(c0, c1), iy, ix])
+    const s = a.attrs.scale_factor, f = a.attrs._FillValue
+    return Array.from(r.data, (x) => s === undefined ? x : x === f ? NaN : x * s)
+  }
+  const names = v.vector ? VEL : [v.src.length > 1 ? varSel.value : v.src[0]]
+  const series = await Promise.all(['_cyc_asc', '_cyc_desc'].map(async (suf) => {
+    const [pass, ...vals] = await Promise.all([col('pass' + suf), ...names.map((n) => col(n + suf))])
+    const pts = []
+    pass.forEach((p, i) => {
+      const y = vals.length === 2 ? Math.hypot(vals[0][i], vals[1][i]) : vals[0][i]
+      const e = p ? BY_KEY.get(`${c0 + i}:${p}`) : null
+      if (e && Number.isFinite(y)) pts.push({ t: e.time_start, y, cycle: c0 + i, pass: p })
+    })
+    return pts
+  }))
+  if (run !== tsRun) return               // a newer click took over
+  const n = series[0].length + series[1].length
+  el('tsmsg').textContent = n ? `${n} values, cycles ${c0}–${c1 - 1}` : 'no data here in any cycle (land, or between swaths)'
+  if (n) drawTs(series, v.units)
+}
+
+function drawTs(series, units) {
+  const W = 340, H = 170, L = 50, R = 8, T = 8, B = 24
+  const all = series.flat()
+  let [t0, t1] = [Math.min(...all.map((p) => p.t)), Math.max(...all.map((p) => p.t))]
+  if (t1 - t0 < 86400) { t0 -= 10 * 86400; t1 += 10 * 86400 }
+  let [y0, y1] = [Math.min(...all.map((p) => p.y)), Math.max(...all.map((p) => p.y))]
+  const pad = (y1 - y0) * 0.1 || 0.01; y0 -= pad; y1 += pad
+  const X = (t) => L + (t - t0) / (t1 - t0) * (W - L - R)
+  const Y = (y) => T + (y1 - y) / (y1 - y0) * (H - T - B)
+  const dec = Math.max(0, Math.min(4, 2 - Math.floor(Math.log10(y1 - y0))))
+  let g = `<rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="none" stroke="#555"/>`
+  for (let k = 0; k <= 4; k++) {          // y ticks
+    const y = y0 + (y1 - y0) * k / 4
+    g += `<line x1="${L}" x2="${W - R}" y1="${Y(y)}" y2="${Y(y)}" stroke="#333"/>` +
+      `<text x="${L - 4}" y="${Y(y) + 3}" text-anchor="end">${y.toFixed(dec)}</text>`
+  }
+  for (const k of [0, 0.5, 1]) {          // x ticks: dates
+    const t = t0 + (t1 - t0) * k
+    g += `<text x="${X(t)}" y="${H - 8}" text-anchor="${k === 0 ? 'start' : k === 1 ? 'end' : 'middle'}">${fmt(t).slice(0, 10)}</text>`
+  }
+  const info = []
+  series.forEach((pts, j) => {
+    const col = j ? '#ff9f43' : '#4ea3ff'
+    if (pts.length > 1) g += `<polyline fill="none" stroke="${col}" stroke-width="1.2" points="${pts.map((p) => `${X(p.t)},${Y(p.y)}`).join(' ')}"/>`
+    for (const p of pts) {
+      const txt = `cycle ${p.cycle}, pass ${p.pass} (${j ? 'desc' : 'asc'}), ${fmt(p.t).slice(0, 16)} UTC: ${p.y.toFixed(4)} ${units}`
+      g += `<circle cx="${X(p.t)}" cy="${Y(p.y)}" r="3.5" fill="${col}" data-i="${info.length}"><title>${txt}</title></circle>`
+      info.push(txt)
+    }
+  })
+  const svg = el('tssvg')
+  svg.innerHTML = g
+  svg.onclick = svg.onmouseover = (e) => { const i = e.target.dataset?.i; if (i !== undefined) el('tsinfo').textContent = info[i] }
+}
+if (params.get('ts')) { const [la, lo] = params.get('ts').split(',').map(parseFloat); if (Number.isFinite(la) && Number.isFinite(lo)) tsAt(la, lo) }
+
 // ---------- click readout ----------
 // No formula maps lat/lon to (line, pixel) on a curvilinear grid, so: find the
 // chunks whose extent covers the click, read that chunk's coordinates and
 // values again (one 4000-line chunk), and take the nearest pixel centre.
 map.on('click', async (e) => {
   if (rulerOn) return               // measuring: clicks place ruler points
+  if (tsOn) return                  // picking a time-series point
   if (dataMode()) return            // the Data tab: clicks don't read values
   if (isComposite()) { if (compRoot) compositeClick(e.lngLat.lng, e.lngLat.lat); return }
   if (!shown.length) return
