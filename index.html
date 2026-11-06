@@ -161,14 +161,13 @@
 <div id="askbox" hidden>
   <div class="phead"><b>Go to</b>
     <button type="button" id="askclose" title="Close">&times;</button></div>
-  <div class="hint">Type a place, feature, cycle, date or variable, e.g. “Gulf Stream at the Charleston Bump, cycle 49”.</div>
   <form id="askform" autocomplete="off">
-    <input id="askq" type="text" placeholder="go to… e.g. Charleston Bump, cycle 49" />
+    <input id="askq" type="text" placeholder="e.g. Charleston Bump, cycle 49" />
     <button type="submit" id="askgo">Go</button>
   </form>
   <div id="askmsg"></div>
   <details id="askset">
-    <summary>model for “go to” (your own key)</summary>
+    <summary>model and API key</summary>
     <label>provider
       <select id="askprov">
         <option value="anthropic">Anthropic (Claude)</option>
@@ -188,10 +187,7 @@
       <button type="button" id="asksave">save</button>
       <button type="button" id="askforget">forget key</button>
     </div>
-    <div class="note">Your key is kept only in this browser and sent only to the provider
-      you choose. This site has no server and never sees it. You pay your provider for
-      what you use (each question is a small request).
-      Local Ollama: start it with OLLAMA_ORIGINS set to this site's address.</div>
+    <div class="note">The key stays in this browser.</div>
   </details>
 </div>
 <div id="panel">
@@ -1107,6 +1103,7 @@ function saveUrl(entry = shown.length === 1 && !isDay() ? shown[0].entry : null)
   const c = map.getCenter()
   const q = new URLSearchParams(params)
   if (entry) { q.set('cycle', entry.cycle); q.set('pass', entry.pass) }
+  else if (isComposite()) { q.set('cycle', cycleSel.value); q.delete('pass') }
   if (isDay()) q.set('day', fmtDay(DAYS[+daySlider.value])); else q.delete('day')
   q.set('var', varSel.value)
   if (flowBox.checked && !VARS[varSel.value].vector) q.set('flow', '1'); else q.delete('flow')
