@@ -154,12 +154,9 @@
 <div id="tsbox" hidden>
   <div class="phead"><b id="tstitle">Time series</b>
     <button type="button" id="tsclose" title="Close">&times;</button></div>
-  <div id="tsmsg" class="hint">Click the map to pick a point.</div>
+  <div id="tsmsg" class="hint">Click the map.</div>
   <svg id="tssvg" viewBox="0 0 340 170"></svg>
   <div id="tsinfo" class="hint"></div>
-  <div class="hint">From the cycle composites: one 250&nbsp;m cell, every cycle,
-    <span style="color:#4ea3ff">&#9679; ascending</span> and <span style="color:#ff9f43">&#9679; descending</span>.
-    Time = the pass's start.</div>
 </div>
 <div id="askbox" hidden>
   <div class="phead"><b>Go to</b>
@@ -1392,12 +1389,12 @@ async function tsRead(lat, lon) {
   }))
   if (run !== tsRun) return               // a newer click took over
   const n = series[0].length + series[1].length
-  el('tsmsg').textContent = n ? `${n} values, cycles ${c0}–${c1 - 1}` : 'no data here in any cycle (land, or between swaths)'
+  el('tsmsg').textContent = n ? '' : 'no data here'
   if (n) drawTs(series, v.units)
 }
 
 function drawTs(series, units) {
-  const W = 340, H = 170, L = 50, R = 8, T = 8, B = 24
+  const W = 340, H = 170, L = 50, R = 8, T = 20, B = 24
   const all = series.flat()
   let [t0, t1] = [Math.min(...all.map((p) => p.t)), Math.max(...all.map((p) => p.t))]
   if (t1 - t0 < 86400) { t0 -= 10 * 86400; t1 += 10 * 86400 }
@@ -1416,12 +1413,13 @@ function drawTs(series, units) {
     const t = t0 + (t1 - t0) * k
     g += `<text x="${X(t)}" y="${H - 8}" text-anchor="${k === 0 ? 'start' : k === 1 ? 'end' : 'middle'}">${fmt(t).slice(0, 10)}</text>`
   }
+  g += `<text x="${W - R}" y="12" text-anchor="end"><tspan fill="#4ea3ff">● asc</tspan>  <tspan fill="#ff9f43">● desc</tspan></text>`
   const info = []
   series.forEach((pts, j) => {
     const col = j ? '#ff9f43' : '#4ea3ff'
     if (pts.length > 1) g += `<polyline fill="none" stroke="${col}" stroke-width="1.2" points="${pts.map((p) => `${X(p.t)},${Y(p.y)}`).join(' ')}"/>`
     for (const p of pts) {
-      const txt = `cycle ${p.cycle}, pass ${p.pass} (${j ? 'desc' : 'asc'}), ${fmt(p.t).slice(0, 16)} UTC: ${p.y.toFixed(4)} ${units}`
+      const txt = `${fmt(p.t).slice(0, 10)}  ${p.y.toFixed(3)} ${units}  (cycle ${p.cycle}, pass ${p.pass})`
       g += `<circle cx="${X(p.t)}" cy="${Y(p.y)}" r="3.5" fill="${col}" data-i="${info.length}"><title>${txt}</title></circle>`
       info.push(txt)
     }
