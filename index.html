@@ -938,6 +938,7 @@ async function showComposite() {
   }
   comp3d.parts = []
   await scheduleComp(async () => {
+    if (!isComposite() || comp3dOn()) return   // left the flat composite while this waited
     const selJSON = JSON.stringify(selector)
     if (compLayers.length !== suffixes.length) removeComposite()
     // layer i shows suffix i; switching which direction is on top just swaps
