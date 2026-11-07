@@ -261,7 +261,7 @@
   </label>
   <div id="row3d" class="row">
     <label><input type="checkbox" id="chk3d" /> 3D</label>
-    <label>height × <input id="exag3d" type="number" min="1" step="5000" value="20000" style="width:7em" /></label>
+    <label id="exagrow">height × <input id="exag3d" type="number" min="1" step="5000" value="20000" style="width:7em" /></label>
   </div>
   <label>marker (lat, lon)
     <div class="row">
@@ -359,7 +359,7 @@ const COLORMAPS = {
 // the sum the file's own mdt comment gives (adt = ssha + mdt).
 const VARS = {
   ssha_unfiltered: { label: 'SSHA', src: ['ssha_unfiltered'], clim: [-0.3, 0.3], cmap: 'RdBu_r', range: [-1, 1], step: 0.01, units: 'm', height: 20000 },
-  adt:             { label: 'ADT', src: ['ssha_unfiltered', 'mdt'], clim: [-1.5, 1.5], cmap: 'turbo', range: [-2, 2], step: 0.05, units: 'm' },
+  adt:             { label: 'ADT', src: ['ssha_unfiltered', 'mdt'], clim: [-1.5, 1.5], cmap: 'turbo', range: [-2, 2], step: 0.05, units: 'm', height: 20000 },
   sigma0:          { label: 'sigma0', src: ['sigma0'], clim: [5, 30], cmap: 'greys', range: [0, 60], step: 1, units: '', height: 200 },
   // AVISO's HRET22 model, already removed from SSHA
   internal_tide:   { label: 'Internal tide (HRET22)', src: ['internal_tide'], clim: [-0.01, 0.01], cmap: 'RdBu_r', range: [-0.05, 0.05], step: 0.002, units: 'm' },
@@ -527,8 +527,10 @@ let elev = 0                  // 3D height multiplier, 0 = flat
 const set3d = () => {
   elev = el('chk3d').checked ? Math.max(1, parseFloat(el('exag3d').value) || 20000) : 0
   map.setMaxPitch(elev ? 85 : 60)
+  el('exagrow').style.visibility = elev ? '' : 'hidden'    // height box only with 3D on
 }
-if (parseFloat(params.get('3d')) > 0) { el('chk3d').checked = true; el('exag3d').value = parseFloat(params.get('3d')); set3d() }
+if (parseFloat(params.get('3d')) > 0) { el('chk3d').checked = true; el('exag3d').value = parseFloat(params.get('3d')) }
+set3d()
 const cmapSel = el('cmap'), cmin = el('cmin'), cmax = el('cmax')
 const cminS = el('cminslider'), cmaxS = el('cmaxslider')
 for (const c of byCycle.keys()) cycleSel.add(new Option(String(c), c))
