@@ -1210,7 +1210,7 @@ varSel.onchange = () => { applyVarDefaults(); showFlowRow(); reload() }
 el('chk3d').onchange = () => {
   set3d()
   if (elev && map.getPitch() < 20) map.easeTo({ pitch: 55 })
-  if (!elev && map.getPitch() > 60) map.easeTo({ pitch: 60 })
+  if (!elev) map.easeTo({ pitch: 0, bearing: 0 })              // 3D off: back to the flat, north-up view
   reload()
   saveUrl()
 }
