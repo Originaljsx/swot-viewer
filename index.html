@@ -261,7 +261,7 @@
   </label>
   <div id="row3d" class="row">
     <label><input type="checkbox" id="chk3d" /> 3D</label>
-    <label>height × <input id="exag3d" type="number" min="1000" step="5000" value="20000" style="width:7em" /></label>
+    <label>height × <input id="exag3d" type="number" min="1" step="5000" value="20000" style="width:7em" /></label>
   </div>
   <label>marker (lat, lon)
     <div class="row">
@@ -358,9 +358,9 @@ const COLORMAPS = {
 // What the viewer can draw. Every value is the stored NetCDF value; ADT is
 // the sum the file's own mdt comment gives (adt = ssha + mdt).
 const VARS = {
-  ssha_unfiltered: { label: 'SSHA', src: ['ssha_unfiltered'], clim: [-0.3, 0.3], cmap: 'RdBu_r', range: [-1, 1], step: 0.01, units: 'm' },
+  ssha_unfiltered: { label: 'SSHA', src: ['ssha_unfiltered'], clim: [-0.3, 0.3], cmap: 'RdBu_r', range: [-1, 1], step: 0.01, units: 'm', height: 20000 },
   adt:             { label: 'ADT', src: ['ssha_unfiltered', 'mdt'], clim: [-1.5, 1.5], cmap: 'turbo', range: [-2, 2], step: 0.05, units: 'm' },
-  sigma0:          { label: 'sigma0', src: ['sigma0'], clim: [5, 30], cmap: 'greys', range: [0, 60], step: 1, units: '' },
+  sigma0:          { label: 'sigma0', src: ['sigma0'], clim: [5, 30], cmap: 'greys', range: [0, 60], step: 1, units: '', height: 200 },
   // AVISO's HRET22 model, already removed from SSHA
   internal_tide:   { label: 'Internal tide (HRET22)', src: ['internal_tide'], clim: [-0.01, 0.01], cmap: 'RdBu_r', range: [-0.05, 0.05], step: 0.002, units: 'm' },
   // absolute geostrophic velocity (from ssha_filtered + the MDT's mean
@@ -542,8 +542,13 @@ const flowOn = () => !!VARS[varSel.value].vector || flowBox.checked
 const showFlowRow = () => { el('flowrow').style.display = VARS[varSel.value].vector ? 'none' : '' }
 let opacity = 1
 
-function applyVarDefaults() {
+// height: the 3D "height ×" set with the variable (not on load when a link has 3d=)
+function applyVarDefaults(onLoad = false) {
   const v = VARS[varSel.value]
+  if (v.height) {
+    el('exag3d').step = v.height / 4
+    if (!(onLoad && params.get('3d'))) { el('exag3d').value = v.height; set3d() }
+  }
   cmapSel.value = v.cmap
   cmin.value = v.clim[0]; cmax.value = v.clim[1]
   for (const s of [cminS, cmaxS, cmin, cmax]) { s.min = v.range[0]; s.max = v.range[1]; s.step = v.step }
@@ -2230,7 +2235,7 @@ async function figGo() {
 el('fig-go').onclick = figGo
 
 // ---------- start ----------
-applyVarDefaults()
+applyVarDefaults(true)
 showFlowRow()
 if (curProj === 'globe') setProjection('globe')
 // the linked cycle, else the newest; the linked pass, else the cycle's first

@@ -34,8 +34,9 @@ const swathUniforms = {
 //
 // 3D (elevation > 0): each vertex is lifted by the values
 // around it, read from the same texture: height = (mean - clim min) *
-// elevation metres, so the bottom of the colour range sits just above the
-// surface. The mean is over (2 * smoothing + 1)^2 texels, each clamped to the
+// elevation metres, on a floor of 0.05 * elevation (1 km at 20000), so the
+// bottom of the colour range, and layers pushed down by zBias, stay clear of
+// the basemap instead of flickering through it. The mean is over (2 * smoothing + 1)^2 texels, each clamped to the
 // colour range, missing ones skipped: single noisy pixels don't become
 // needles, and a vertex just outside the swath takes its neighbours' height
 // instead of dropping to the surface. Only the height is smoothed; the colour
@@ -63,7 +64,7 @@ void main(void) {
       }
     }
     float h = n > 0.0 ? (sum / n - swath.clim.x) * swath.elevation : 0.0;
-    p.z = 100.0 + swath.zBias + h;
+    p.z = 100.0 + 0.05 * swath.elevation + swath.zBias + h;   // floor well above the basemap
     // the local up, north and east directions in deck.gl's common space
     // (flat in Mercator, curved on the globe), for the lighting
     vec3 c0 = project_position(p);
