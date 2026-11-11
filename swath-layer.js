@@ -10,7 +10,7 @@
 import { Layer, project32 } from 'https://esm.sh/@deck.gl/core@9.4.0?deps=@luma.gl/core@9.4.2,@luma.gl/engine@9.4.2,@luma.gl/shadertools@9.4.2,@luma.gl/webgl@9.4.2'
 import { Model } from 'https://esm.sh/@luma.gl/engine@9.4.2?deps=@luma.gl/core@9.4.2,@luma.gl/shadertools@9.4.2'
 
-const BLOCK = 2048          // lines per texture + mesh (well under any GPU's texture limit)
+export const BLOCK = 2048   // lines per texture + mesh (well under any GPU's texture limit)
 const NODATA = -1e30        // NaN stand-in: float textures don't carry NaN reliably
 
 const swathBlock = `\
@@ -269,4 +269,89 @@ export function buildBlocks(values, lat, lon, ny, nx, { stride = 4, colStride = 
     blocks.push({ r0, nx, ny: h, values: tex, positions, ...shared.get(key) })
   }
   return blocks
+}
+
+// ---------- many swaths in one draw ----------
+// items: [{ values, ny, nx, corners: { CLA, CLO } }], values row-major by
+// line, corners the (ny + 1) x (nx + 1) cell corners (lon unwrapped along the
+// swath); drawn in order, later items on top. Returns blocks for one
+// SwathLayer, so a whole cycle of passes is a few draw calls instead of one
+// layer per pass.
+// Every cell is drawn as its own quad between its corners, so a coarse
+// overview covers the full swath width. Corners are kept every `stride`
+// lines and `colStride` pixels (plus the last); the texture is still
+// sampled NEAREST, one texel per cell.
+// The items' textures are packed side by side into atlases (shelves of
+// tiles, at most ATLAS texels wide and tall), one block per atlas.
+const ATLAS = 4096
+const PAD = 4             // empty texels between tiles: the 3D height smoothing reads up to 3 around
+
+export function buildBatch(items, { stride = 1, colStride = 1 } = {}) {
+  // 1. tiles: each item split into runs of at most BLOCK lines
+  const tiles = []
+  for (const it of items) {
+    for (let r0 = 0; r0 < it.ny; r0 += BLOCK) tiles.push({ it, r0, r1: Math.min(r0 + BLOCK, it.ny) })
+  }
+  // 2. shelf-pack the tiles into atlases
+  const atlases = []
+  let a = null
+  for (const t of tiles) {
+    const w = t.it.nx + PAD, h = t.r1 - t.r0 + PAD
+    if (a && a.x + w > ATLAS) { a.y += a.shelf; a.x = 0; a.shelf = 0 }
+    if (!a || a.y + h > ATLAS) { a = { tiles: [], x: 0, y: 0, shelf: 0, w: 0 }; atlases.push(a) }
+    Object.assign(t, { x: a.x, y: a.y })
+    a.x += w; a.w = Math.max(a.w, a.x); a.shelf = Math.max(a.shelf, h)
+    a.tiles.push(t)
+  }
+  // 3. one block per atlas: its texture, and the tiles' meshes concatenated
+  return atlases.map((a, ai) => {
+    const nx = a.w, ny = a.y + a.shelf
+    const tex = new Float32Array(nx * ny).fill(NODATA)
+    let nv = 0, nq = 0
+    const plans = a.tiles.map((t) => {
+      const rows = [], cols = []
+      for (let r = t.r0; r < t.r1; r += stride) rows.push(r)
+      rows.push(t.r1)
+      for (let c = 0; c < t.it.nx; c += colStride) cols.push(c)
+      cols.push(t.it.nx)
+      const p = { t, rows, cols, v0: nv }
+      nv += rows.length * cols.length
+      nq += (rows.length - 1) * (cols.length - 1)
+      return p
+    })
+    const positions = new Float32Array(nv * 2), texCoords = new Float32Array(nv * 2)
+    const indices = new Uint32Array(nq * 6)
+    let o = 0, q = 0
+    for (const { t, rows, cols, v0 } of plans) {
+      const { it } = t, { CLA, CLO } = it.corners, W = it.nx + 1
+      for (let r = t.r0; r < t.r1; r++) {
+        for (let c = 0; c < it.nx; c++) {
+          const v = it.values[r * it.nx + c]
+          tex[(t.y + r - t.r0) * nx + t.x + c] = Number.isFinite(v) ? v : NODATA
+        }
+      }
+      for (const r of rows) {
+        for (const c of cols) {
+          positions[o] = CLO[r * W + c]; positions[o + 1] = CLA[r * W + c]
+          texCoords[o] = (t.x + c) / nx; texCoords[o + 1] = (t.y + r - t.r0) / ny
+          o += 2
+        }
+      }
+      // winding: counter-clockwise in lon/lat (see buildBlocks), checked on
+      // the tile's middle quad
+      const nc = cols.length
+      const mi = Math.floor((rows.length - 2) / 2) * nc + Math.floor((nc - 2) / 2) + v0
+      const P = (k) => [positions[2 * k], positions[2 * k + 1]]
+      const [pa, pb, pc] = [P(mi), P(mi + 1), P(mi + nc)]
+      const ccw = (pc[0] - pa[0]) * (pb[1] - pa[1]) - (pc[1] - pa[1]) * (pb[0] - pa[0]) > 0
+      for (let i = 0; i < rows.length - 1; i++) {
+        for (let j = 0; j < nc - 1; j++) {
+          const A = v0 + i * nc + j, B = A + 1, C = A + nc, D = C + 1
+          indices.set(ccw ? [A, C, B, B, C, D] : [A, B, C, B, D, C], q)
+          q += 6
+        }
+      }
+    }
+    return { r0: ai, nx, ny, values: tex, positions, texCoords, indices }
+  })
 }

@@ -7,8 +7,8 @@
 #   * the map extent = the area of interest box,
 #   * the colour range = the viewer's min / max (not F1's p99 limit),
 #   * the colormap = the viewer's,
-#   * either a native swath (single pass, pcolormesh as in F1) or a regular
-#     composite grid (imshow, as F1's panel c).
+#   * native swaths (one pass, or several drawn in order, later on top;
+#     pcolormesh as in F1).
 # The viewer reads the data from the store and hands it over as arrays; this
 # file only draws. It has no file or network access of its own: the Natural
 # Earth coastline is installed from the copy next to index.html.
@@ -80,20 +80,34 @@ def style_axis(ax, extent, pc):
     gl.yformatter = LATITUDE_FORMATTER
 
 
+def _swath(ax, sw, box, scale, centre, pc, **kw):
+    """One native swath (lat, lon, values, ny, nx), only its pixels in the
+    box, by pcolormesh as F1."""
+    S, N, W, width = box["S"], box["N"], box["W"], box["width"]
+    ny, nx = int(sw["ny"]), int(sw["nx"])
+    val = np.asarray(sw["values"], dtype="float32").reshape(ny, nx) * np.float32(scale)
+    lat = np.asarray(sw["lat"], dtype="float64").reshape(ny, nx)
+    lon = _wrap_near(np.asarray(sw["lon"], dtype="float64").reshape(ny, nx), centre)
+    # blank out everything outside the box so only the box's pixels show
+    out = ~((lat > S) & (lat < N) & (lon > W) & (lon < W + width))
+    val[out] = np.nan
+    keep = _fill_coords(lat) & _fill_coords(lon)
+    lat, lon, val = lat[keep], lon[keep], val[keep]
+    return ax.pcolormesh(lon, lat, np.ma.masked_invalid(val), shading="auto",
+                         transform=pc, **kw)
+
+
 def make_figure(spec_js):
-    """spec (from index.html): kind 'swath' | 'grid', box {S, N, W, width},
-    values (float32, m or the variable's units), scale (to the plot units),
-    vmin / vmax (the viewer's, same units as values), cmap name + stops,
-    cbar label, title, suptitle. Swath: lat, lon, ny, nx. Grid: ny, nx,
-    extent [x0, x1, y0, y1] of the cell edges, rows south to north.
-    Returns the PNG as bytes."""
+    """spec (from index.html): kind 'swaths', box {S, N, W, width}, scale
+    (values -> plot units), vmin / vmax (the viewer's, same units as values),
+    cmap name + stops, cbar label, title, suptitle, and swaths, a list of
+    {lat, lon, values, ny, nx} drawn in order (later on top). Values are
+    float32 in m or the variable's units. Returns the PNG as bytes."""
     s = spec_js.to_py()
     box = s["box"]
     S, N, W, width = box["S"], box["N"], box["W"], box["width"]
     centre = W + width / 2.0
     scale = s["scale"]
-    ny, nx = int(s["ny"]), int(s["nx"])
-    val = np.asarray(s["values"], dtype="float32").reshape(ny, nx) * np.float32(scale)
 
     # a box across the antimeridian gets a map centred on it
     pc = ccrs.PlateCarree()
@@ -112,21 +126,8 @@ def make_figure(spec_js):
     cmap = _cmap(s["cmap"], s["stops"])
     vmin, vmax = s["vmin"] * scale, s["vmax"] * scale
 
-    if s["kind"] == "swath":
-        lat = np.asarray(s["lat"], dtype="float64").reshape(ny, nx)
-        lon = _wrap_near(np.asarray(s["lon"], dtype="float64").reshape(ny, nx), centre)
-        # blank out everything outside the box so only the box's pixels show
-        out = ~((lat > S) & (lat < N) & (lon > W) & (lon < W + width))
-        val[out] = np.nan
-        keep = _fill_coords(lat) & _fill_coords(lon)
-        lat, lon, val = lat[keep], lon[keep], val[keep]
-        pm = ax.pcolormesh(lon, lat, np.ma.masked_invalid(val),
-                           cmap=cmap, vmin=vmin, vmax=vmax,
-                           shading="auto", transform=pc)
-    else:
-        pm = ax.imshow(np.ma.masked_invalid(val), extent=s["extent"],
-                       origin="lower", transform=pc, cmap=cmap,
-                       vmin=vmin, vmax=vmax, interpolation="nearest")
+    for sw in s["swaths"]:
+        pm = _swath(ax, sw, box, scale, centre, pc, cmap=cmap, vmin=vmin, vmax=vmax)
 
     style_axis(ax, extent, pc)
     ax.set_title(s["title"])

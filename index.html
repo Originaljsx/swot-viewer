@@ -9,8 +9,7 @@
 <style>
   body { margin: 0; font-family: monospace; }
   #map { position: absolute; inset: 0; }
-  /* star field shown in globe space (canvas is transparent outside the sphere) */
-  /* globe view: black space; the stars are drawn by stars.js */
+  /* globe view: black space around the sphere; the stars are drawn by stars.js */
   #map.globe-space { background-color: #05060d; }
   #panel {
     position: absolute; top: 10px; left: 10px; z-index: 10;
@@ -53,22 +52,19 @@
   }
   #askbox[hidden], #tsbox[hidden] { display: none; }
   #tsbox { width: min(360px, calc(100vw - 80px)); }
-  #tsbox .hint { margin-top: 6px; color: #aaa; }
+  #tsbox .hint, #askbox .hint { margin-top: 6px; color: #aaa; }
   #tssvg { display: block; width: 100%; height: auto; margin-top: 6px; }
   #tssvg text { font: 10px monospace; fill: #ccc; }
   #tssvg circle { cursor: pointer; }
-  #tsclose { font: inherit; cursor: pointer; color: #eee; background: #222; border: 1px solid #555;
+  .xbtn { font: inherit; cursor: pointer; color: #eee; background: #222; border: 1px solid #555;
     border-radius: 4px; padding: 0 7px; font-size: 14px; line-height: 1.3; }
-  .maplibregl-ctrl button.ts-btn.active { background: #2563eb; }
-  .maplibregl-ctrl button.ts-btn.active svg { stroke: #fff; }
+  /* the map buttons, bottom right (go to, ruler, time series) */
+  .maplibregl-ctrl button.mapbtn.active { background: #2563eb; }
+  .maplibregl-ctrl button.mapbtn svg { display: block; margin: auto; }
+  .maplibregl-ctrl button.mapbtn.active svg { stroke: #fff; }
   #askbox label { display: block; margin-top: 8px; }
   #askbox input, #askbox select { width: 100%; box-sizing: border-box; }
   #askbox .row { display: flex; gap: 6px; }
-  #askbox .hint { margin-top: 6px; color: #aaa; }
-  #askclose { font: inherit; cursor: pointer; color: #eee; background: #222; border: 1px solid #555;
-    border-radius: 4px; padding: 0 7px; font-size: 14px; line-height: 1.3; }
-  .maplibregl-ctrl button.ask-btn.active { background: #2563eb; }
-  .maplibregl-ctrl button.ask-btn.active svg { stroke: #fff; }
   #askform { display: flex; gap: 4px; margin-top: 8px; }
   #askform input { flex: 1; }
   #askform button { font: inherit; cursor: pointer; }
@@ -139,8 +135,6 @@
   /* ruler: two clicks, great-circle line and its length in km */
   #ruler-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; }
   #ruler-svg text { font: bold 13px monospace; fill: #fff; paint-order: stroke; stroke: #000; stroke-width: 3px; }
-  .maplibregl-ctrl button.ruler-btn.active { background: #2563eb; }
-  .maplibregl-ctrl button.ruler-btn.active svg { stroke: #fff; }
 </style>
 </head>
 <body>
@@ -153,14 +147,14 @@
 <button type="button" id="showpanel" title="Show the panel" hidden>&#9776;</button>
 <div id="tsbox" hidden>
   <div class="phead"><b id="tstitle">Time series</b>
-    <button type="button" id="tsclose" title="Close">&times;</button></div>
+    <button type="button" id="tsclose" class="xbtn" title="Close">&times;</button></div>
   <div id="tsmsg" class="hint">Click the map.</div>
   <svg id="tssvg" viewBox="0 0 340 170"></svg>
   <div id="tsinfo" class="hint"></div>
 </div>
 <div id="askbox" hidden>
   <div class="phead"><b>Go to</b>
-    <button type="button" id="askclose" title="Close">&times;</button></div>
+    <button type="button" id="askclose" class="xbtn" title="Close">&times;</button></div>
   <form id="askform" autocomplete="off">
     <input id="askq" type="text" placeholder="e.g. Charleston Bump, cycle 49" />
     <button type="submit" id="askgo">Go</button>
@@ -205,13 +199,12 @@
   <label id="flowrow"><input type="checkbox" id="flow" />geostrophic current on top</label>
   <label>view
     <select id="viewsel">
-      <option value="pass">Single pass (native swath)</option>
-      <option value="_cyc_asc">Ascending (cycle composite)</option>
-      <option value="_cyc_desc">Descending (cycle composite)</option>
-      <option value="_both_desc">All passes (descending on top)</option>
-      <option value="_both_asc">All passes (ascending on top)</option>
-      <option value="1day">1 day of passes (native swaths)</option>
-      <option value="3day">3 days of passes (native swaths)</option>
+      <option value="pass">Single pass</option>
+      <option value="nat_asc">Ascending passes (cycle)</option>
+      <option value="nat_desc">Descending passes (cycle)</option>
+      <option value="nat_both">All passes (cycle, descending on top)</option>
+      <option value="1day">1 day of passes</option>
+      <option value="3day">3 days of passes</option>
     </select>
   </label>
   <div class="row">
@@ -329,11 +322,36 @@ import { MapboxOverlay } from 'https://esm.sh/@deck.gl/mapbox@9.4.0?deps=@deck.g
 import * as zarr from 'https://esm.sh/zarrita@0.7.5'      // same version zarr-layer loads
 import { IcechunkStore } from 'https://esm.sh/icechunk-js@0.6.0'
 import { writeNetCDF } from './netcdf3.js'
-import { ZarrLayer } from 'https://esm.sh/@carbonplan/zarr-layer@0.6.0'
-import { SwathLayer, buildBlocks } from './swath-layer.js'
-import { CurrentOverlay, SwathField, MultiField, CompositeField, makeLut } from './currents.js'
+import { SwathLayer, buildBlocks, buildBatch, BLOCK } from './swath-layer.js'
+import { CurrentOverlay, SwathField, MultiField } from './currents.js'
 import { StarBackground } from './stars.js'
 import { ask, loadSettings, saveSettings, forgetSettings, keyOf, DEFAULTS as ASK_DEFAULTS } from './ask.js'
+
+// blosc chunks are decoded by a few workers (decode-worker.js), not on the
+// main thread: a batch of chunks arriving together used to stall the map
+// for 30-70 ms while it was decoded. Registered before any store is opened.
+{
+  const n = Math.max(2, Math.min(4, (navigator.hardwareConcurrency || 4) - 1))
+  const pool = Array.from({ length: n }, () => new Worker(new URL('./decode-worker.js', import.meta.url), { type: 'module' }))
+  const waiting = new Map()
+  let next = 0, id = 0
+  for (const w of pool) {
+    w.onmessage = ({ data }) => {
+      const job = waiting.get(data.id)
+      waiting.delete(data.id)
+      if (data.error) job.reject(new Error(data.error)); else job.resolve(new Uint8Array(data.bytes))
+    }
+  }
+  const decode = (bytes, config) => new Promise((resolve, reject) => {
+    const own = bytes.slice()                         // its own buffer, handed to the worker
+    const i = id++
+    waiting.set(i, { resolve, reject })
+    pool[next++ % n].postMessage({ id: i, bytes: own.buffer, config }, [own.buffer])
+  })
+  const Blosc = { fromConfig: (config) => ({ kind: 'bytes_to_bytes', decode: (b) => decode(b, config),
+                                             encode: () => { throw new Error('blosc: read only') } }) }
+  zarr.registry.set('blosc', () => Blosc)
+}
 
 const COLORMAPS = {
   RdBu_r:  ['#053061','#2166ac','#4393c3','#92c5de','#d1e5f0','#f7f7f7',
@@ -379,29 +397,29 @@ const params = new URLSearchParams(location.search)
 const el = (id) => document.getElementById(id)
 
 // ---------- the store ----------
-// An Icechunk repo (read through icechunk-js, tip of branch main):
-// <var>[pass, cycle, line, pixel], index = the real pass and cycle number,
-// one shard per pass, 4000-line inner chunks. num_lines[pass, cycle] > 0
-// marks a slot that holds a pass.
-// Default: the S3 repos through CloudFront; served locally (tools/serve.py),
-// the repos in data/. ?store= / ?comp= override either.
-const LOCAL = ['localhost', '127.0.0.1'].includes(location.hostname)
-const S3 = 'https://d1ef9node0gwi2.cloudfront.net/zarr/SWOT_L3_LR_SSH_Unsmoothed_v3/'
-const STORE = params.get('store') ??
-  (LOCAL ? new URL('data/l3_unsm_swath.icechunk', location.href).href : S3 + 'swath.icechunk')
-// cycle composites: a GeoZarr multiscale pyramid on the 0.0025 deg grid
-// (build_composite.py), <var>_cyc_asc|_cyc_desc[cycle, lat, lon] per level
-const COMP = params.get('comp') ??
-  (LOCAL ? new URL('data/l3_unsm_composite.icechunk', location.href).href : S3 + 'composite.icechunk')
-const COMP_RES = 0.0025
-const NX = 519, CHUNK = 4000
+// One Icechunk repo (read through icechunk-js, tip of branch main), on S3
+// behind CloudFront: <var>[pass, cycle, line, pixel], index = the real pass
+// and cycle number, one shard per pass, inner chunks of CHUNK lines (512),
+// and its map levels ov2 ... ov128 (tools/build_multiscales.py).
+// num_lines[pass, cycle] > 0 marks a slot that holds a pass. ?store= reads
+// another repo (?ovs= another map-level repo).
+const STORE = params.get('store') ?? 'https://d1ef9node0gwi2.cloudfront.net/zarr/SWOT_L3_LR_SSH_Unsmoothed_v3.icechunk'
+const NX = 519
 
-const root = zarr.root(await IcechunkStore.open(STORE))
+// neighbouring byte ranges of one file (inner chunks of a shard, gaps up to
+// 32 KB) that are read together are merged into one request (zarrita's
+// withRangeCoalescing; icechunk-js takes it as an option); ?coalesce=0: off
+const COALESCE = params.get('coalesce') !== '0'
+const icOpts = COALESCE ? { withRangeCoalescing: zarr.withRangeCoalescing } : {}
+const root = zarr.root(await IcechunkStore.open(STORE, icOpts))
 const arrays = new Map()
 const arr = (name) => {
   if (!arrays.has(name)) arrays.set(name, zarr.open.v3(root.resolve(name), { kind: 'array' }))
   return arrays.get(name)
 }
+// several arrays at once -> { name: array }
+const arrs = async (names) => Object.fromEntries(await Promise.all(names.map(async (k) => [k, await arr(k)])))
+const CHUNK = (await arr('ssha_unfiltered')).chunks[2]       // lines per native chunk
 // the pass index: small (pass, cycle) arrays, one chunk each
 const TEMPORALITY = ['', 'reproc', 'forward']
 const PASSES = await (async () => {
@@ -434,6 +452,38 @@ function unpack(a, chunk) {
   const raw = chunk.data, out = new Float32Array(raw.length)
   for (let i = 0; i < raw.length; i++) out[i] = raw[i] === fill ? NaN : raw[i] * s
   return out
+}
+// one value read with zarr.get; arrays without scale_factor (pass numbers) as stored
+const unpackOne = (a, r) => a.attrs.scale_factor === undefined ? r : r === a.attrs._FillValue ? NaN : r * a.attrs.scale_factor
+const decodeAll = (A, names, got) => names.map((k, i) => unpack(A[k], got[i]))
+// lines [l0, l1) of pass e, all pixels, of each array in names, unpacked
+async function readLines(names, e, l0, l1) {
+  const A = await arrs(names)
+  const got = await Promise.all(names.map((k) => zarr.get(A[k], [e.pass, e.cycle, zarr.slice(l0, l1), null])))
+  return decodeAll(A, names, got)
+}
+// the pixel of lines [l0, l1) of pass e nearest (lat, lon), from its own
+// latitude/longitude: { line, px, lat, lon, km }, or null if all are fill
+async function nearestPixel(e, l0, l1, lat, lon) {
+  const [la, lo] = await readLines(['latitude', 'longitude'], e, l0, l1)
+  const kx = Math.cos(lat * Math.PI / 180)
+  let best = -1, bd = Infinity
+  for (let i = 0; i < la.length; i++) {
+    let dx = lo[i] - lon
+    dx -= 360 * Math.round(dx / 360)
+    const d = (dx * kx) ** 2 + (la[i] - lat) ** 2       // NaN (fill) never wins
+    if (d < bd) { bd = d; best = i }
+  }
+  return best < 0 ? null
+    : { line: l0 + Math.floor(best / NX), px: best % NX, lat: la[best], lon: lo[best], km: Math.sqrt(bd) * 111.2 }
+}
+const wrapLon = (x) => ((((x + 180) % 360) + 360) % 360) - 180      // -> [-180, 180)
+const pad3 = (x) => String(x).padStart(3, '0')
+// hand the browser a file to save
+function saveFile(blob, name) {
+  const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name })
+  document.body.append(link); link.click(); link.remove()
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000)
 }
 
 // ---------- map ----------
@@ -497,18 +547,11 @@ const map = new maplibregl.Map({
 })
 // interleaved: deck.gl draws inside MapLibre's own WebGL context, so the
 // swath shares MapLibre's camera and projection (including the globe)
-// Only attached in single-pass view: an attached overlay hooks into every
-// map frame even with no layers, which composite mode doesn't need.
 let overlay = null
 function attachDeck() {
   if (overlay) return
   overlay = new MapboxOverlay({ interleaved: true, layers: [] })
   map.addControl(overlay)
-}
-function detachDeck() {
-  if (!overlay) return
-  map.removeControl(overlay)          // finalizes it; a fresh one is made on return
-  overlay = null
 }
 await new Promise((r) => map.on('load', r))
 // real stars behind the globe (Yale Bright Star Catalogue), globe view only
@@ -518,7 +561,7 @@ const stars = new StarBackground(map, new URL('stars.bin', import.meta.url).href
 const cycleSel = el('cyclesel'), passSel = el('passsel'), varSel = el('varsel')
 
 // ---------- 3D ----------
-// Every view (composites: see "composites in 3D"): the swath is lifted by its own value times
+// Every view: the swath is lifted by its own value times
 // "height ×" (SSHA's ±0.3 m is invisible at map scale unexaggerated) and
 // shaded. Right-drag or ctrl-drag tilts the map. Turning it on rebuilds
 // the meshes finer (500 m native, every ov8 pixel); changing the multiplier
@@ -569,6 +612,7 @@ function setProjection(type) {
   projMerc.classList.toggle('active', type === 'mercator')
   projGlobe.classList.toggle('active', type === 'globe')
   render()
+  if (natOn()) natUpdate()                     // cell sizes on screen change
   saveUrl()
 }
 projMerc.onclick = () => setProjection('mercator')
@@ -601,7 +645,7 @@ el('basemap').onchange = (e) => {
 
 // ---------- loading a pass: coarse first, full resolution where you zoom in ----------
 // ov8/ holds each pass at 8x8-pixel means (~2 km): about 2-3 MB, drawn whole.
-// Zoomed in past ZOOM_FULL, the native 4000-line chunks that are on screen
+// Zoomed in past ZOOM_FULL, the native chunks that are on screen
 // are read and drawn on top, at every 250 m pixel. A few are kept so panning
 // back is free.
 const OV = 8, OV_NX = 65
@@ -610,23 +654,22 @@ const ZOOM_FULL = 4
 // native chunks drawn / kept at once, over all shown passes
 const maxChunks = () => (isDay() ? 24 : 12)
 // the passes on screen, oldest first (later passes draw on top): one in
-// single-pass view, every pass of the day in 1-day view, none in composite view.
+// single-pass view, every pass of the day in 1-day view (when it doesn't use the
+// map levels), none in the cycle views.
 // Each is
 // { entry, varName, overview, boxes, full, visible, stats }.
 let shown = []
 let loadId = 0
 let marker = null             // the typed lat/lon marker (see below)
 let tsPt = null               // the time-series point { lat, lon } (see below)
-let tooMany = false
 
-const decodeAll = (A, names, got) => names.map((k, i) => unpack(A[k], got[i]))
 // Longitude comes as 0..360. Unwrap column 0 along-track (starting from
 // `ref` if given), then each line across from column 0, so a pass crossing
 // the antimeridian stays one strip (values may pass +-180).
 function unwrapLon(lon, rows, nx, ref = null) {
   for (let r = 0; r < rows; r++) {
     const i = r * nx
-    let x = ((lon[i] + 180) % 360 + 360) % 360 - 180
+    let x = wrapLon(lon[i])
     if (ref !== null) x -= 360 * Math.round((x - ref) / 360)
     lon[i] = ref = x
     for (let c = 1; c < nx; c++) lon[i + c] -= 360 * Math.round((lon[i + c] - lon[i + c - 1]) / 360)
@@ -654,11 +697,8 @@ function combine(vals, vr) {
 async function loadPass(entry, varName) {
   const v = VARS[varName]
   const uv = !v.vector && flowBox.checked ? VEL : []      // particles over this variable
-  const names = ['latitude', 'longitude', ...v.src, ...uv].map((k) => `ov8/${k}`)
-  const A = Object.fromEntries(await Promise.all(names.map(async (k) => [k, await arr(k)])))
   const nOv = Math.ceil(entry.num_lines / OV)
-  const got = await Promise.all(names.map((k) => zarr.get(A[k], [entry.pass, entry.cycle, zarr.slice(0, nOv), null])))
-  const [LAT, LON, ...vals] = decodeAll(A, names, got)
+  const [LAT, LON, ...vals] = await readLines(['latitude', 'longitude', ...v.src, ...uv].map((k) => `ov8/${k}`), entry, 0, nOv)
   unwrapLon(LON, nOv, OV_NX)
   const src = vals.slice(0, v.src.length), vel = v.vector ? src : vals.slice(v.src.length)
   const val = combine(src, v)
@@ -695,7 +735,7 @@ function updateFull() {
   const states = shown
   const wants = states.map(visibleChunks)
   // too many chunks on screen over all passes: stay coarse, zoom in for 250 m
-  tooMany = wants.reduce((n, w) => n + w.length, 0) > maxChunks()
+  const tooMany = wants.reduce((n, w) => n + w.length, 0) > maxChunks()
   const now = performance.now()
   states.forEach((state, i) => {
     const want = tooMany ? [] : wants[i]
@@ -721,13 +761,10 @@ function updateFull() {
   describe()
 }
 
-async function loadChunk(state, box) {
+async function loadChunk(state, box, mesh = null) {
   const { entry, varName } = state, v = VARS[varName]
-  const names = ['latitude', 'longitude', ...v.src]
-  const A = Object.fromEntries(await Promise.all(names.map(async (k) => [k, await arr(k)])))
-  const got = await Promise.all(names.map((k) => zarr.get(A[k], [entry.pass, entry.cycle, zarr.slice(box.l0, box.l1), null])))
   const rows = box.l1 - box.l0
-  const [lat, lon, ...vals] = decodeAll(A, names, got)
+  const [lat, lon, ...vals] = await readLines(['latitude', 'longitude', ...v.src], entry, box.l0, box.l1)
   unwrapLon(lon, rows, NX, box.lonStart)
   const val = combine(vals, v)
   // One extra line, extrapolated, so this chunk's mesh reaches the next
@@ -740,25 +777,18 @@ async function loadChunk(state, box) {
     LON[rows * NX + c] = 2 * lon[e + c] - lon[p + c]
     VAL[rows * NX + c] = val[e + c]
   }
-  const blocks = buildBlocks(VAL, LAT, LON, h, NX, elev ? { stride: 2, colStride: 2 } : { stride: 8, colStride: 8 })
+  const blocks = buildBlocks(VAL, LAT, LON, h, NX, mesh ?? (elev ? { stride: 2, colStride: 2 } : { stride: 8, colStride: 8 }))
   return { b: box.b, blocks, lonRange: box.lonRange }
 }
 
 // ---------- drawing ----------
 function render() {
   renderCurrents()
-  if (isComposite() && !comp3dOn()) {
-    for (const c of compLayers) {
-      c.layer.setClim([parseFloat(cmin.value), parseFloat(cmax.value)])
-      c.layer.setColormap(COLORMAPS[cmapSel.value])
-      c.layer.setOpacity(opacity)
-    }
-    return
-  }
   if (!overlay) return
   const clim = [parseFloat(cmin.value), parseFloat(cmax.value)], cmap = COLORMAPS[cmapSel.value]
-  const parts = isComposite() ? comp3d.parts : []
-  for (const st of isComposite() ? [] : shown) {
+  if (!natOn()) natShown = []                          // a later native view starts afresh
+  const parts = natOn() ? natParts() : []
+  for (const st of natOn() ? [] : shown) {
     const id = `${key(st.entry)}-${st.varName}`
     parts.push({ name: `${id}-ov`, ...st.overview })
     for (const b of st.visible) {
@@ -771,14 +801,18 @@ function render() {
     // Mercator: a part unwrapped past +-180 also gets a copy shifted by 360
     // so it shows on both sides of the antimeridian. On the globe, one copy.
     const [lo, hi] = p.lonRange
-    const shifts = curProj === 'globe' ? [0]
+    let shifts = curProj === 'globe' ? [0]
       : [0, ...(hi > 180 ? [-360] : []), ...(lo < -180 ? [360] : [])]
+    // native-cycle batches span the whole globe: only the copies on screen
+    if (p.name.startsWith('nat-') && curProj !== 'globe') {
+      const bd = map.getBounds()
+      shifts = [0, -360, 360].filter((s) => hi + s >= bd.getWest() && lo + s <= bd.getEast())
+    }
     for (const s of shifts) {
       // 3D: depth-tested, and the coarse copy sits a little lower so the
       // native chunks drawn over it win
-      // the bottom composite direction also sits lower, so the top one wins
-      const ov = p.name.endsWith('-ov') || p.name.endsWith('-under')
-      const d3 = elev ? { elevation: elev, zBias: ov ? -0.03 * elev : 0, smoothing: p.smoothing ?? (ov ? 1 : 2),
+      const ov = p.name.endsWith('-ov')
+      const d3 = elev ? { elevation: elev, zBias: (p.zb ?? (ov ? -0.03 : 0)) * elev, smoothing: p.smoothing ?? (ov ? 1 : 2),
         parameters: { cullMode: 'back', depthCompare: 'less-equal', depthWriteEnabled: true } } : {}
       layers.push(new SwathLayer({ id: `${p.name}-${s}`, blocks: p.blocks, lonShift: s, opacity, clim, cmap, ...d3 }))
     }
@@ -787,7 +821,6 @@ function render() {
 }
 
 function describe() {
-  if (isComposite()) return
   if (isDay()) { describeDay(); return }
   if (!shown.length) return
   // the pass and its time are in the menus and under the slider; only say
@@ -808,303 +841,958 @@ map.on('moveend', () => updateFull())
 // variable, without the speed colours.
 const currents = new CurrentOverlay(map)
 let currentVecs = []
+let currentNatKey = null
 function renderCurrents() {
-  const on = flowOn(), vector = !!VARS[varSel.value].vector
-  if (isComposite()) {
-    currentVecs = null              // the pass views set their field afresh
-    if (!on) { currents.setField(null); currents.setRaster(null); return }
-    currents.setRaster(vector ? { lut: makeLut(COLORMAPS[cmapSel.value]), opacity,
-                                  clim: [parseFloat(cmin.value), parseFloat(cmax.value)] } : null)
+  const on = flowOn()
+  currents.setRaster(null)
+  if (natOn()) {                      // the native views: fields from their tiles (natFlowField)
+    const f = on ? natFlowField() : null
+    if ((f?.key ?? null) === currentNatKey) return
+    currentNatKey = f?.key ?? null
+    currentVecs = null
+    currents.setField(f?.field ?? null)
     return
   }
-  currents.setRaster(null)
+  currentNatKey = null
   const vecs = on ? shown.map((s) => s.vec).filter(Boolean) : []
   if (currentVecs && vecs.length === currentVecs.length && vecs.every((f, i) => f === currentVecs[i])) return
   currentVecs = vecs
   currents.setField(vecs.length ? new MultiField(vecs) : null)
 }
 
-// ---------- cycle composites ----------
-// zarr-layer layers on the composite pyramid; each reads only the tiles on
-// screen, from the level that matches the zoom. The "ascending + descending"
-// views draw the two direction composites as two layers, one over the other;
-// where swaths cross, the top layer's direction shows. They replace the
-// all-passes composite (_cyc), which is no longer built from cycle 51 on.
-const COMP_SUFFIXES = {           // view -> composite suffixes, bottom layer first
-  _cyc_asc: ['_cyc_asc'], _cyc_desc: ['_cyc_desc'],
-  _both_desc: ['_cyc_asc', '_cyc_desc'], _both_asc: ['_cyc_desc', '_cyc_asc'],
-}
+// ---------- views ----------
 const viewSel = el('viewsel')
-if (params.get('view') === '_cyc') params.set('view', '_both_desc')   // old links
+// links from before the cycle composites were removed (2026-11-11) open the
+// native views of the same passes
+const OLD_VIEWS = { _cyc: 'nat_both', _cyc_asc: 'nat_asc', _cyc_desc: 'nat_desc', _both_desc: 'nat_both', _both_asc: 'nat_both' }
+if (OLD_VIEWS[params.get('view')]) params.set('view', OLD_VIEWS[params.get('view')])
 const VIEWS = [...viewSel.options].map((o) => o.value)
-viewSel.value = VIEWS.includes(params.get('view')) ? params.get('view') : '_cyc_asc'   // default: ascending composite
-const isComposite = () => !!COMP_SUFFIXES[viewSel.value]
+viewSel.value = VIEWS.includes(params.get('view')) ? params.get('view') : 'nat_asc'   // default: ascending passes of the newest cycle
 const DAY_VIEWS = { '1day': 1, '3day': 3 }      // view -> days in the window
 const isDay = () => !!DAY_VIEWS[viewSel.value]
 const nDays = () => DAY_VIEWS[viewSel.value] ?? 1
-let compStore = null, compRoot = null
-let compLayers = []               // [{ layer, variable, selector }], bottom first
-const compArrays = new Map()
-const compArr = (name) => {
-  if (!compArrays.has(name)) compArrays.set(name, zarr.open.v3(compRoot.resolve(name), { kind: 'array' }))
-  return compArrays.get(name)
-}
-// Persistent ZarrLayers, as in swot-viewer's icechunk.html: cycle, variable
-// and direction changes go through setVariable / setSelector on the same
-// instances, so the store, metadata and tile caches are reused instead of
-// re-fetched. Mutations are serialized (setVariable re-initializes async).
-let compChain = Promise.resolve()
-const scheduleComp = (fn) => { compChain = compChain.then(fn).catch((e) => console.error(e)); return compChain }
-
-function removeComposite() {
-  for (const c of compLayers) map.removeLayer(c.layer.id)
-  compLayers = []
-}
-function compPerf(st = {}) {
-  el('perf').textContent = st.error ? 'load error (see console)' : st.loading ? 'loading…' : ''
-}
-// u, v chunks of the composite, shared by every CompositeField; oldest dropped first
-const compChunks = new Map()
-function readCompChunk(level, name, cycle, cy, cx) {
-  const k = `${level}/${name}/${cycle}/${cy}/${cx}`
-  let c = compChunks.get(k)
-  if (c) { compChunks.delete(k); compChunks.set(k, c); return c }
-  c = compArr(`${level}/${name}`).then(async (a) => {
-    const [, ny, nx] = a.shape, [, ch, cw] = a.chunks
-    const got = await zarr.get(a, [cycle, zarr.slice(cy * ch, Math.min(ny, (cy + 1) * ch)),
-                                   zarr.slice(cx * cw, Math.min(nx, (cx + 1) * cw))])
-    return { data: got.data, w: got.shape[1] }
-  })
-  c.catch(() => compChunks.delete(k))
-  compChunks.set(k, c)
-  while (compChunks.size > 96) compChunks.delete(compChunks.keys().next().value)
-  return c
-}
-let compField = null, compFieldKey = '', currentLoad = 0
-async function showCompositeCurrents() {
-  if (!isComposite() || !flowOn() || !compRoot) return
-  const id = ++currentLoad
-  const cycle = +cycleSel.value, suffixes = COMP_SUFFIXES[viewSel.value]
-  // the level with ~4 screen px per cell, coarser if the view needs too many chunks
-  const degPerPx = 360 / (512 * 2 ** map.getZoom())
-  let level = Math.max(0, Math.min(7, Math.floor(Math.log2(degPerPx * 4 / COMP_RES))))
-  const bd = map.getBounds()
-  const box = [bd.getWest(), Math.max(-90, bd.getSouth()), bd.getEast(), Math.min(90, bd.getNorth())]
-  let keys
-  for (;; level++) {
-    const fk = `${level}/${cycle}/${suffixes}`
-    if (fk !== compFieldKey) {
-      const a = await compArr(`${level}/${VEL[0]}${suffixes[0]}`)
-      if (id !== currentLoad) return
-      compField = new CompositeField({
-        res: COMP_RES * 2 ** level, shape: a.shape.slice(1), chunk: a.chunks.slice(1),
-        layers: [...suffixes].reverse().map((s) => VEL.map((v) => v + s)),     // top first
-        read: (name, cy, cx) => readCompChunk(level, name, cycle, cy, cx),
-        scale: a.attrs.scale_factor, fill: a.attrs._FillValue,
-      })
-      compFieldKey = fk
-    }
-    keys = compField.keys(...box)
-    if (keys.length <= 12 || level === 7) break
-  }
-  const field = compField
-  el('perf').textContent = 'loading currents…'
-  try { await field.load(keys) } catch (e) { console.error(e); el('perf').textContent = 'load error (see console)'; return }
-  if (id !== currentLoad || !isComposite() || !flowOn()) return
-  el('perf').textContent = field.nValid ? '' : `no ugos/vgos in cycle ${cycle}`
-  if (currents.field === field) currents.refresh(); else currents.setField(field)
-}
-map.on('moveend', () => showCompositeCurrents())
-
-async function showComposite() {
-  loadId++                     // drop any pass still loading
-  shown = []
-  detachDeck()
-  passSel.disabled = true
-  cycleSel.disabled = false
-  if (!compStore) { compStore = await IcechunkStore.open(COMP); compRoot = zarr.root(compStore) }
-  const v = varSel.value
-  const suffixes = COMP_SUFFIXES[viewSel.value]
-  renderCurrents()                   // particles off unless the current is chosen
-  const selector = { cycle: { selected: +cycleSel.value, type: 'index' } }
-  el('meta').textContent = ''                  // the cycle and view are in the menus
-  el('readout').textContent = 'click for the level-0 cell value'
-  saveUrl()
-  if (VARS[v].vector) {
-    await scheduleComp(async () => removeComposite())
-    render()
-    await showCompositeCurrents()
-    return
-  }
-  if (comp3dOn()) {
-    await scheduleComp(async () => removeComposite())
-    attachDeck()
-    await showComposite3d()
-    await showCompositeCurrents()
-    return
-  }
-  comp3d.parts = []
-  await scheduleComp(async () => {
-    if (!isComposite() || comp3dOn()) return   // left the flat composite while this waited
-    const selJSON = JSON.stringify(selector)
-    if (compLayers.length !== suffixes.length) removeComposite()
-    // layer i shows suffix i; switching which direction is on top just swaps
-    // the two layers' variables
-    await Promise.all(suffixes.map(async (suf, i) => {
-      const variable = `${v}${suf}`
-      let c = compLayers[i]
-      if (!c) {
-        c = compLayers[i] = {
-          layer: new ZarrLayer({
-            id: `composite${i}`, store: compStore, zarrVersion: 3, bounds: [-180, -90, 180, 90],
-            latIsAscending: true, variable, selector,
-            clim: [parseFloat(cmin.value), parseFloat(cmax.value)], colormap: COLORMAPS[cmapSel.value],
-            opacity, onLoadingStateChange: compPerf,
-          }),
-          variable, selector: selJSON,
-        }
-        map.addLayer(c.layer)            // added in order, so the last is on top
-        return
-      }
-      if (c.variable !== variable) {
-        // recolor only after the new variable's data is in, so the old one
-        // never flashes under the new colour scale
-        await c.layer.setVariable(variable)
-        c.layer.setClim([parseFloat(cmin.value), parseFloat(cmax.value)])
-        c.layer.setColormap(COLORMAPS[cmapSel.value])
-        c.variable = variable
-      }
-      if (c.selector !== selJSON) { await c.layer.setSelector(selector); c.selector = selJSON }
-    }))
-  })
-  await showCompositeCurrents()       // particles on top, if asked for
-}
-// ---- composites in 3D ----
-// zarr-layer draws flat images, so in 3D the composite goes through the
-// SwathLayer instead: each 450 x 450 chunk in view (from the level with
-// ~2 screen px per cell, coarser if more than COMP3D_MAX chunks would be
-// needed) becomes a mesh on its regular lat/lon grid, a vertex every
-// ~2 cells, with the same height, shading and GPU colours as a pass.
-// The mesh runs from the chunk's outer cell edges, so chunks meet with no
-// gap. Built meshes are kept (oldest dropped first) for panning back.
-const comp3dOn = () => isComposite() && elev > 0 && !VARS[varSel.value].vector
-const COMP3D_MAX = 30
-const comp3d = { parts: [], built: new Map(), load: 0 }
-async function showComposite3d() {
-  if (!comp3dOn() || !compRoot) return
-  const id = ++comp3d.load
-  const cycle = +cycleSel.value, v = varSel.value, suffixes = COMP_SUFFIXES[viewSel.value]
-  const degPerPx = 360 / (512 * 2 ** map.getZoom())
-  let level = Math.max(0, Math.min(7, Math.floor(Math.log2(degPerPx * 2 / COMP_RES))))
-  const bd = map.getBounds()
-  const W = Math.max(-180, bd.getWest()), E = Math.min(180, bd.getEast())
-  const S = Math.max(-90, bd.getSouth()), N = Math.min(90, bd.getNorth())
-  let a, keys
-  for (;; level++) {
-    a = await compArr(`${level}/${v}${suffixes[0]}`)
-    const [, ny, nx] = a.shape, [, ch, cw] = a.chunks, res = COMP_RES * 2 ** level
-    const cy0 = Math.max(0, Math.floor((S + 90) / res / ch)), cy1 = Math.min(Math.ceil(ny / ch) - 1, Math.floor((N + 90) / res / ch))
-    const cx0 = Math.max(0, Math.floor((W + 180) / res / cw)), cx1 = Math.min(Math.ceil(nx / cw) - 1, Math.floor((E + 180) / res / cw))
-    keys = []
-    for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) keys.push([cy, cx])
-    if (keys.length <= COMP3D_MAX || level === 7) break
-  }
-  el('perf').textContent = 'loading…'
-  const res = COMP_RES * 2 ** level, [, ny, nx] = a.shape, [, ch, cw] = a.chunks
-  const scale = a.attrs.scale_factor, fill = a.attrs._FillValue
-  const stride = Math.max(1, Math.round(ch / 225))
-  const parts = []
-  try {
-    // bottom direction first, then the top one (drawn later, sits higher)
-    await Promise.all(suffixes.map((suf, si) => Promise.all(keys.map(async ([cy, cx]) => {
-      const k = `${level}/${v}${suf}/${cycle}/${cy}/${cx}`
-      let part = comp3d.built.get(k)
-      if (!part) {
-        const { data, w } = await readCompChunk(level, v + suf, cycle, cy, cx)
-        const h = data.length / w
-        const val = new Float32Array(h * w)
-        let any = false
-        for (let i = 0; i < val.length; i++) {
-          const r = data[i]
-          val[i] = r === fill ? NaN : r * scale
-          if (r !== fill) any = true
-        }
-        // cell edges of the chunk, spread over the vertices
-        const lat0 = -90 + cy * ch * res, lon0 = -180 + cx * cw * res
-        const LAT = new Float32Array(h * w), LON = new Float32Array(h * w)
-        for (let r = 0; r < h; r++) {
-          const la = lat0 + (h > 1 ? r * h / (h - 1) : 0.5) * res
-          for (let c = 0; c < w; c++) {
-            LAT[r * w + c] = la
-            LON[r * w + c] = lon0 + (w > 1 ? c * w / (w - 1) : 0.5) * res
-          }
-        }
-        part = any ? { blocks: buildBlocks(val, LAT, LON, h, w, { stride, colStride: stride }),
-                       lonRange: [lon0, lon0 + w * res], smoothing: level === 0 ? 2 : 1 } : { blocks: [] }
-        comp3d.built.set(k, part)
-        while (comp3d.built.size > 120) comp3d.built.delete(comp3d.built.keys().next().value)
-      }
-      if (part.blocks.length) {
-        const under = suffixes.length > 1 && si === 0
-        parts.push({ name: `comp3d-${k}${under ? '-under' : ''}`, ...part, si })
-      }
-    }))))
-  } catch (e) { console.error(e); el('perf').textContent = 'load error (see console)'; return }
-  if (id !== comp3d.load || !comp3dOn()) return
-  comp3d.parts = parts.sort((p, q) => p.si - q.si)       // bottom direction drawn first
-  el('perf').textContent = ''
-  render()
-}
-map.on('moveend', () => { if (comp3dOn()) showComposite3d() })
-
-async function compositeClick(lng, lat) {
-  const c = +cycleSel.value
-  const iy = Math.floor((lat + 90) / COMP_RES)
-  const ix = Math.floor(((((lng + 180) % 360) + 360) % 360) / COMP_RES)
-  el('readout').textContent = 'reading…'
-  // values are int32 with AVISO's scale_factor; pass numbers are plain int16
-  const get = async (name) => {
-    const a = await compArr(`0/${name}`)
-    const raw = await zarr.get(a, [c, iy, ix])
-    if (a.attrs.scale_factor === undefined) return raw
-    return raw === a.attrs._FillValue ? NaN : raw * a.attrs.scale_factor
-  }
-  const f = (x, d = 4) => (Number.isFinite(x) ? x.toFixed(d) : 'no data')
-  const suffixes = COMP_SUFFIXES[viewSel.value]
-  const blocks = await Promise.all([...suffixes].reverse().map(async (suf, i) => {
-    const tide = varSel.value === 'internal_tide'
-    const [su, s0, adt, p, it, u, w] = await Promise.all(
-      [...['ssha_unfiltered', 'sigma0', 'adt'].map((v) => get(v + suf)), get('pass' + suf),
-       tide ? get('internal_tide' + suf) : NaN,
-       ...(flowOn() ? VEL.map((v) => get(v + suf)) : [])])
-    const head = suffixes.length > 1 ? `${suf.slice(5) === 'asc' ? 'Ascending' : 'Descending'}` +
-      `${i === 0 ? ' (on top)' : ''}\n` : ''
-    // the composite keeps which pass filled the cell, not when: show the pass's start
-    const e = p ? BY_KEY.get(`${c}:${p}`) : null
-    const from = p ? `pass ${p}, cycle ${c}\n` + (e ? `pass started ${fmt(e.time_start).slice(0, 16)} UTC\n` : '')
-      : 'no pass here\n'
-    return head + from +
-      (flowOn() ? currentText(u, w) : '') +
-      `SSHA    ${f(su)} m\nADT     ${f(adt)} m\nsigma0  ${f(s0, 2)}\n` +
-      (tide ? `internal tide ${f(it)} m (already removed from SSHA)\n` : '')
-  }))
-  el('readout').textContent =
-    `lat     ${(-90 + (iy + 0.5) * COMP_RES).toFixed(5)}\nlon     ${(-180 + (ix + 0.5) * COMP_RES).toFixed(5)}` +
-    `\n\n` + blocks.join('\n')
-}
 const showRows = () => {
   el('passrow').style.display = viewSel.value === 'pass' ? '' : 'none'
   el('dayrow').style.display = isDay() ? '' : 'none'
   el('daylabel').textContent = nDays() === 1 ? 'day' : `${nDays()} days ending`
 }
-viewSel.onchange = () => {
+// switch to the view chosen in the menu (also at start)
+function showView() {
   showRows()
-  if (isComposite()) { showComposite(); return }
-  removeComposite()
   attachDeck()
-  passSel.disabled = cycleSel.disabled = isDay()
-  if (isDay()) showDay(); else show(BY_KEY.get(passSel.value))
+  passSel.disabled = isNative() || isDay()
+  cycleSel.disabled = isDay()
+  if (isNative()) { shown = []; showNative() }
+  else if (isDay()) showDay()
+  else show(BY_KEY.get(passSel.value))
 }
+viewSel.onchange = showView
+
+// ---------- a whole cycle on the native swath grid ----------
+// Every pass of the cycle, each on its own swath grid: no lat/lon
+// regridding. Ascending = odd pass numbers, descending = even; in "all
+// passes" descending is drawn over ascending.
+// Map levels (tools/build_multiscales.py): the native arrays averaged over
+// f x f pixels, ov<f>/<var>[pass, cycle, line, pixel], each half the
+// resolution of the one before: ov128 (~32 km) … ov2 (~0.5 km), then the
+// native 250 m chunks.
+// The viewer groups passes into tiles: each direction's passes sorted by
+// where they cross the equator ("tracks", from ov128), and a tile = K
+// neighbouring tracks x R lines of one level, which covers one patch of the
+// map. The levels nest exactly: a tile's parent holds the same tracks and
+// lines at half the resolution. A tile's values are read pass by pass.
+// As with map tiles, each area is drawn at one level only: the tiles of the
+// level the zoom needs. A tile still loading is stood in for by the same
+// tracks and lines cut from a coarser tile already loaded (or by its finer
+// tiles already loaded, after zooming out), never by stacking levels. At
+// native zoom, the ~2 km cells under each loaded native chunk are left out.
+// Cell corners are interpolated from cell centres: ov128's for ov8 and
+// coarser, ov8's (in blocks of 16 columns) for ov2/ov4.
+// Each tile on screen is drawn at the coarsest level whose cells are at
+// most 1.5 device pixels there (natWanted). Clicks read the native swath
+// store (passClick), as in the pass views.
+const NAT_VIEWS = { nat_asc: [1], nat_desc: [0], nat_both: [1, 0] }   // direction (pass parity), bottom first
+const isNative = () => !!NAT_VIEWS[viewSel.value]
+// The 1- and 3-day views are drawn the same way when their passes are all in
+// one cycle the overview repo has and the variable is one it holds (showDay):
+// the same tiles, drawing only the day's passes, and only tiles holding one
+// of them are read. Otherwise they load each pass's own coarse copy.
+// which arrays each map level has (natLoadMeta): ssha, mdt, sigma0 and
+// internal_tide at every level, the velocities from ov8 up
+const natHave = new Set()
+const natHas = (f, names) => names.every((n) => natHave.has(`ov${f}/${n}`))
+// the finest level holding every source of a variable (null: none): ov8 for
+// the current (already filtered: no finer levels are stored), ov2 otherwise
+const natFinestFor = (varName) => [...NAT_LEVELS].reverse().find((f) => natHas(f, VARS[varName].src)) ?? null
+let natDay = false
+const natOn = () => isNative() || (isDay() && natDay)
+const natDirs = () => (isDay() ? [1, 0] : NAT_VIEWS[viewSel.value] ?? [])
+// the map levels: in the swath repo itself (or ?ovs=). Reads of the same
+// bytes are made once (memoStore): a tile's lines can be half of a stored chunk.
+const OVS = params.get('ovs') ?? STORE
+const ovRoot = zarr.root(memoStore(await IcechunkStore.open(OVS, icOpts)))
+const ovArrays = new Map()
+const ovArr = (k) => {
+  if (!ovArrays.has(k)) ovArrays.set(k, zarr.open.v3(ovRoot.resolve(k), { kind: 'array' }))
+  return ovArrays.get(k)
+}
+// native pixels per cell, coarse to fine: the levels the store has (natLoadMeta)
+let NAT_LEVELS = [128, 64, 32, 16, 8, 4, 2]
+let NAT_FINEST = 8                        // finest overview level in the store
+const NAT_NATIVE_MAX = CHUNK >= 4000 ? 24 : 96       // native chunks on screen, at most
+const NAT_NATIVE_PX = 1.5                 // native once the finest overview cells are over this many pixels
+const NAT_CACHE = 800                     // tiles kept in memory
+// the native view's state: { id, cycle, varName, byPass: pass -> entry,
+// want: { tiles } to draw, native: loaded native chunks }
+let nat = { id: 0 }
+let natMeta = null                        // { tp, NT, lv: { f: { K, R, rows, nx, ni, nj, geoRows, rowF } } }
+const natExtents = new Map()              // `${f}:${cycle}` -> Float32Array (2, ni, nj, 4)
+const natTiles = new Map()                // `${f}:${cycle}:${d}:${i}:${j}:${var}:${passes}` -> tile
+const natPending = new Map()              // same key -> promise
+const natGeo = new Map()                  // `${cycle}:${d}:${f}` -> cell centres { lat, lon, have }
+const natRowC = new Map()                 // num_lines -> ov128 row centres
+
+// ---- tiles over the map levels ----
+// Made from ov128 (one chunk holds every pass of the cycle): the track
+// order, each tile's lon/lat box, and the cell centres the meshes are
+// interpolated from (ov128's for ov8 and coarser; ov8's in blocks of 16
+// columns for ov2/ov4). A tile's values are read pass by pass: every pass
+// in it, or in the day views only the day's (the tile is cached under that
+// set of passes).
+function memoStore(st, max = 8000) {
+  const m = new Map()
+  const memo = (k, f) => {
+    if (m.has(k)) { const v = m.get(k); m.delete(k); m.set(k, v); return v }
+    const v = f().catch((e) => { m.delete(k); throw e })
+    m.set(k, v)
+    if (m.size > max) m.delete(m.keys().next().value)
+    return v
+  }
+  const w = { get: (k, o) => memo('g' + k, () => st.get(k, o)) }
+  if (st.getRange) w.getRange = (k, r, o) => memo('r' + k + JSON.stringify(r), () => st.getRange(k, r, o))
+  return w
+}
+const NAT_TILES = { 2: [2, 256], 4: [4, 256], 8: [8, 256], 16: [16, 256], 32: [32, 256], 64: [64, 256], 128: [292, 688] }  // K tracks, R lines
+const NAT_LMAX = 88000, NAT_NT = 292      // lines per pass at most; tracks per direction
+const natC128 = new Map()                 // cycle -> ov128 centres { lat, lon (pass, rows, 5) degrees, rows, nc, np }
+// the track order and level sizes (once), the cycle's ov128 centres and its tiles' boxes
+// a cycle's ov128 centres (one chunk per array), with each row's lon/lat box
+// (lon unwrapped along the row) for the tiles' boxes (natExtFor)
+const natC128Req = new Map()
+function natC128Load(cycle) {
+  if (!natC128Req.has(cycle)) natC128Req.set(cycle, (async () => {
+    const [LA, LO] = await Promise.all([ovArr('ov128/latitude'), ovArr('ov128/longitude')])
+    const [la, lo] = await Promise.all([LA, LO].map((a) => zarr.get(a, [null, cycle, null, null])))
+    const [np, rows, nc] = la.shape
+    const deg = (a, x) => { const o = new Float32Array(x.data.length), s = a.attrs.scale_factor, f = a.attrs._FillValue
+      for (let i = 0; i < o.length; i++) o[i] = x.data[i] === f ? NaN : x.data[i] * s; return o }
+    const lat = deg(LA, la), lon = deg(LO, lo), box = new Float32Array(np * rows * 4).fill(NaN)
+    for (let r = 0; r < np * rows; r++) {
+      let la0 = Infinity, la1 = -Infinity, lo0 = Infinity, lo1 = -Infinity, ref = null
+      for (let c = 0; c < nc; c++) {
+        const a = lat[r * nc + c]
+        if (!(a === a)) continue
+        let x = lon[r * nc + c]
+        if (ref === null) ref = x
+        x = ((((x - ref + 180) % 360) + 360) % 360) - 180 + ref
+        la0 = Math.min(la0, a); la1 = Math.max(la1, a); lo0 = Math.min(lo0, x); lo1 = Math.max(lo1, x)
+      }
+      if (ref !== null) box.set([la0, la1, lo0, lo1], r * 4)
+    }
+    natC128.set(cycle, { lat, lon, rows, nc, np, box })
+  })().catch((e) => { natC128Req.delete(cycle); throw e }))
+  return natC128Req.get(cycle)
+}
+async function natLoadMeta(cycle) {
+  await natC128Load(cycle)
+  const C = natC128.get(cycle)
+  if (!natMeta) {
+    // track order: each direction's passes sorted by the longitude where they cross the equator
+    const tp = new Int16Array(2 * NAT_NT)
+    for (const d of [0, 1]) {
+      const passes = [], key = new Map()
+      for (let p = 1; p < C.np; p++) {
+        if (p % 2 !== d) continue
+        passes.push(p)
+        let best = 99, x = 1000 + p
+        for (let r = 0; r < C.rows; r++) {
+          const k = (p * C.rows + r) * C.nc + 2, a = C.lat[k]
+          if (a === a && Math.abs(a) < best) { best = Math.abs(a); x = ((C.lon[k] % 360) + 360) % 360 }
+        }
+        key.set(p, x)
+      }
+      passes.sort((a, b) => key.get(a) - key.get(b))
+      passes.slice(0, NAT_NT).forEach((p, t) => { tp[d * NAT_NT + t] = p })
+    }
+    const lv = {}, have = []
+    for (const f of NAT_LEVELS) {
+      let a
+      try { a = await ovArr(`ov${f}/ssha_unfiltered`) } catch { ovArrays.delete(`ov${f}/ssha_unfiltered`); continue }
+      const [K, R] = NAT_TILES[f], rows = a.shape[2], rowF = f < 8 ? 8 : 128
+      lv[f] = { K, R, rows, nx: a.shape[3], ni: Math.ceil(NAT_NT / K), nj: Math.ceil(rows / R),
+                geoRows: Math.ceil(NAT_LMAX / rowF), rowF }
+      have.push(f)
+    }
+    const finest = +(params.get('finest') ?? 0)
+    NAT_LEVELS = have.filter((f) => f >= finest)
+    NAT_FINEST = NAT_LEVELS[NAT_LEVELS.length - 1]
+    natMeta = { tp, NT: NAT_NT, lv }
+    const names = [...new Set(Object.values(VARS).flatMap((x) => x.src))]
+    await Promise.all(NAT_LEVELS.flatMap((f) => names.map(async (n) => {
+      try { await ovArr(`ov${f}/${n}`); natHave.add(`ov${f}/${n}`) } catch { ovArrays.delete(`ov${f}/${n}`) }
+    })))
+  }
+}
+// each tile's lon/lat box at level f, from the ov128 row boxes of its tracks
+// and lines (one row past each end), widened by half a swath and a cell;
+// made when a level is first needed
+function natExtFor(f, cycle) {
+  const k = `${f}:${cycle}`
+  if (natExtents.has(k)) return natExtents.get(k)
+  const C = natC128.get(cycle), L = natMeta.lv[f], E = new Float32Array(2 * L.ni * L.nj * 4).fill(NaN)
+  for (const d of [0, 1]) {
+    for (let i = 0; i < L.ni; i++) {
+      for (let j = 0; j < L.nj; j++) {
+        const g0 = Math.max(0, Math.floor(j * L.R * f / 128) - 1), g1 = Math.min(C.rows, Math.ceil((j + 1) * L.R * f / 128) + 1)
+        let lo0 = Infinity, lo1 = -Infinity, la0 = Infinity, la1 = -Infinity, ref = null
+        for (let t = i * L.K; t < Math.min(NAT_NT, (i + 1) * L.K); t++) {
+          const p = natMeta.tp[d * NAT_NT + t]
+          for (let r = g0; r < g1; r++) {
+            const q = (p * C.rows + r) * 4
+            if (!(C.box[q] === C.box[q])) continue
+            const mid = (C.box[q + 2] + C.box[q + 3]) / 2
+            if (ref === null) ref = mid
+            const sh = 360 * Math.round((mid - ref) / 360)
+            la0 = Math.min(la0, C.box[q]); la1 = Math.max(la1, C.box[q + 1])
+            lo0 = Math.min(lo0, C.box[q + 2] - sh); lo1 = Math.max(lo1, C.box[q + 3] - sh)
+          }
+        }
+        if (ref === null) continue
+        const m = 0.5, kk = m / Math.max(0.2, Math.cos(Math.min(89, Math.max(Math.abs(la0), Math.abs(la1)) + m) * Math.PI / 180))
+        const a0 = lo0 - kk, shift = -360 * Math.floor((a0 + 180) / 360), o = ((d * L.ni + i) * L.nj + j) * 4
+        E[o] = a0 + shift; E[o + 1] = lo1 + kk + shift; E[o + 2] = la0 - m; E[o + 3] = la1 + m
+      }
+    }
+  }
+  natExtents.set(k, E)
+  return E
+}
+// make sure centre rows [ga, gb) of tracks [t0, t1) are in natGeoCur(f, d):
+// ov128 centres, or for ov2/ov4 the centres of ov8's lines in blocks of 16
+// columns (mean of unit vectors); only passes in `passes` (a Map), if given
+async function natNeedGeo(f, d, t0, t1, ga, gb, passes = null) {
+  const cycle = nat.cycle, G = natGeoCur(f, d), GR = natMeta.lv[f].geoRows, C = natC128.get(cycle)
+  const tracks = []
+  for (let t = t0; t < t1; t++) {
+    let miss = false
+    for (let g = ga; g < gb && !miss; g++) if (!G.have[t * GR + g]) miss = true
+    if (miss) tracks.push(t)
+  }
+  if (f >= 8) {
+    for (const t of tracks) {
+      const p = natMeta.tp[d * NAT_NT + t]
+      for (let g = ga; g < Math.min(gb, C.rows); g++) {
+        for (let c = 0; c < 5; c++) {
+          const q = (p * C.rows + g) * C.nc + c, o = (t * GR + g) * 5 + c
+          G.lat[o] = C.lat[q]; G.lon[o] = C.lon[q]
+        }
+        G.have[t * GR + g] = 1
+      }
+    }
+    return
+  }
+  const [LA, LO] = await Promise.all([ovArr('ov8/latitude'), ovArr('ov8/longitude')])
+  await Promise.all(tracks.map(async (t) => {
+    const p = natMeta.tp[d * NAT_NT + t]
+    if (passes && !passes.has(p)) return
+    const sel = [p, cycle, zarr.slice(ga, gb), null]
+    const [la, lo] = await Promise.all([zarr.get(LA, sel), zarr.get(LO, sel)])
+    const nx = la.shape[1], sa = LA.attrs.scale_factor, so = LO.attrs.scale_factor, fill = LA.attrs._FillValue
+    for (let g = 0; g < la.shape[0]; g++) {
+      for (let c = 0; c < 5; c++) {
+        let x = 0, y = 0, z = 0, n = 0
+        for (let q = c * 16; q < Math.min(nx, c * 16 + 16); q++) {
+          const a = la.data[g * nx + q], b = lo.data[g * nx + q]
+          if (a === fill || b === fill) continue
+          const A = a * sa * Math.PI / 180, B = b * so * Math.PI / 180
+          x += Math.cos(A) * Math.cos(B); y += Math.cos(A) * Math.sin(B); z += Math.sin(A); n++
+        }
+        const o = (t * GR + ga + g) * 5 + c
+        G.lat[o] = n ? Math.atan2(z, Math.hypot(x, y)) * 180 / Math.PI : NaN
+        G.lon[o] = n ? Math.atan2(y, x) * 180 / Math.PI : NaN
+      }
+      G.have[t * GR + ga + g] = 1
+    }
+  }))
+}
+const natWhole = new Map()                // `${array}:${cycle}` -> every pass, for levels stored as one chunk per cycle
+// a tile's values, lines [r0, r1) of each of its passes (or only those in
+// `passes`), as one (tracks, lines, pixels) array
+async function natRead(A, w, cycle, passes = null) {
+  const nr = w.r1 - w.r0, nx = A.shape[3], fill = A.attrs._FillValue, r1 = Math.min(A.shape[2], w.r1)
+  const data = new Int32Array((w.t1 - w.t0) * nr * nx).fill(fill)
+  if (A.chunks[0] > 1) {                  // one chunk holds every pass: decode it once
+    const k = `${A.path}:${cycle}`
+    if (!natWhole.has(k)) natWhole.set(k, zarr.get(A, [null, cycle, null, null]).catch((e) => { natWhole.delete(k); throw e }))
+    const all = await natWhole.get(k), rows = A.shape[2]
+    for (let i = 0; i < w.t1 - w.t0; i++) {
+      const p = natMeta.tp[w.d * NAT_NT + w.t0 + i]
+      if (passes && !passes.has(p)) continue
+      data.set(all.data.subarray((p * rows + w.r0) * nx, (p * rows + r1) * nx), i * nr * nx)
+    }
+    return { data, shape: [w.t1 - w.t0, nr, nx] }
+  }
+  await Promise.all(Array.from({ length: w.t1 - w.t0 }, async (_, i) => {
+    const p = natMeta.tp[w.d * NAT_NT + w.t0 + i]
+    if (passes && !passes.has(p)) return
+    const c = await zarr.get(A, [p, cycle, zarr.slice(w.r0, r1), null])
+    data.set(c.data, i * nr * nx)
+  }))
+  return { data, shape: [w.t1 - w.t0, nr, nx] }
+}
+
+// native line / pixel index of each ov128 cell centre: the mean of its ov8
+// cells' centres (as the centres were computed); n = native lines or pixels
+function natCentres(n) {
+  const n8 = Math.ceil(n / 8), c8 = (j) => (8 * j + Math.min(8 * j + 8, n) - 1) / 2, out = []
+  for (let i = 0; i * 16 < n8; i++) {
+    let s = 0, k = 0
+    for (let j = i * 16; j < Math.min(n8, i * 16 + 16); j++) { s += c8(j); k++ }
+    out.push(s / k)
+  }
+  return out
+}
+const COL_CENTRES = natCentres(NX)
+// native line index of each position row's centre: rowF = 128 (ov128 rows,
+// as natCentres) or 8 (ov8 rows: centre of 8 lines)
+function rowCentres(n, rowF = 128) {
+  const k = `${n}:${rowF}`
+  if (!natRowC.has(k)) {
+    if (rowF === 128) natRowC.set(k, natCentres(n))
+    else {
+      const out = []
+      for (let j = 0; j * 8 < n; j++) out.push((8 * j + Math.min(8 * j + 8, n) - 1) / 2)
+      natRowC.set(k, out)
+    }
+  }
+  return natRowC.get(k)
+}
+// x in index space -> [k, t]: interpolate between centres k and k+1 (t may be
+// < 0 or > 1: linear extrapolation past the ends)
+function natSeg(x, cs) {
+  let k = 0
+  while (k < cs.length - 2 && x > cs[k + 1]) k++
+  return [k, (x - cs[k]) / (cs[k + 1] - cs[k])]
+}
+// corners of cells [r0, r0 + ny) x [0, nx) of a level with f native pixels
+// per cell, for buildBatch: interpolated bilinearly from cell centres (geo: a
+// run of the track's centre rows, with their row centres). Cell edges sit
+// halfway between native pixels, and the outer edges are the swath's own
+// (pixel -0.5 and 518.5). Only the corners buildBatch takes for `mesh` (its
+// rows every `stride` lines of each BLOCK-line run, its columns every
+// `colStride` and the last) are computed; the rest are NaN.
+function natCorners(geo, f, r0, ny, nx, mesh) {
+  const { lat, lon, rowC, entry } = geo, W = 5
+  const CLA = new Float32Array((ny + 1) * (nx + 1)).fill(NaN), CLO = new Float32Array((ny + 1) * (nx + 1)).fill(NaN)
+  const js = [], is = []
+  for (let j = 0; j < nx; j += mesh.colStride) js.push(j)
+  js.push(nx)
+  for (let b = 0; b < ny; b += BLOCK) {
+    const e = Math.min(b + BLOCK, ny)
+    for (let i = b; i < e; i += mesh.stride) is.push(i)
+    is.push(e)
+  }
+  const cols = js.map((j) => [j, ...natSeg(Math.min(j * f, NX) - 0.5, COL_CENTRES)])
+  for (const i of is) {
+    const [k, t] = natSeg(Math.min((r0 + i) * f, entry.num_lines) - 0.5, rowC)
+    for (const [j, m, u] of cols) {
+      const at = (A) => {
+        const a = A[k * W + m], b = A[k * W + m + 1], c = A[(k + 1) * W + m], d = A[(k + 1) * W + m + 1]
+        return (a * (1 - u) + b * u) * (1 - t) + (c * (1 - u) + d * u) * t
+      }
+      CLA[i * (nx + 1) + j] = at(lat)
+      CLO[i * (nx + 1) + j] = at(lon)
+    }
+  }
+  return { CLA, CLO }
+}
+
+// cell centres of cells [r0, r0 + ny) x [0, nx) of level f, interpolated
+// from the track's centre rows as natCorners does (for the particles)
+function natCellCentres(geo, f, r0, ny, nx) {
+  const { lat, lon, rowC, entry } = geo, W = 5
+  const LAT = new Float32Array(ny * nx), LON = new Float32Array(ny * nx)
+  const cols = []
+  for (let j = 0; j < nx; j++) cols.push(natSeg((j * f + Math.min(j * f + f, NX)) / 2 - 0.5, COL_CENTRES))
+  for (let i = 0; i < ny; i++) {
+    const a = (r0 + i) * f, [k, t] = natSeg((a + Math.min(a + f, entry.num_lines)) / 2 - 0.5, rowC)
+    for (let j = 0; j < nx; j++) {
+      const [m, u] = cols[j]
+      const at = (A) => {
+        const p = A[k * W + m], q = A[k * W + m + 1], r = A[(k + 1) * W + m], s = A[(k + 1) * W + m + 1]
+        return (p * (1 - u) + q * u) * (1 - t) + (r * (1 - u) + s * u) * t
+      }
+      LAT[i * nx + j] = at(lat); LON[i * nx + j] = at(lon)
+    }
+  }
+  return { LAT, LON }
+}
+// a tile's particle fields, one per track (u, v at its cells)
+function natTileFields(t) {
+  const out = [], nr = t.r1 - t.r0
+  for (let tr = t.t0; tr < t.t1; tr++) {
+    const entry = nat.byPass.get(natPass(t.d, tr))
+    if (!entry) continue
+    const n = Math.min(t.r1, Math.ceil(entry.num_lines / t.f)) - t.r0
+    if (n < 2) continue
+    const [ga, gb] = natGeoRows(t.f, t.r0, t.r0 + n)
+    const geo = natTrackGeo(t.f, t.d, tr, entry, ga, gb, null)
+    if (!geo) continue
+    const { LAT, LON } = natCellCentres(geo, t.f, t.r0, n, t.nx), o = (tr - t.t0) * nr * t.nx
+    out.push(new SwathField(LAT, LON, t.uv[0].subarray(o, o + n * t.nx), t.uv[1].subarray(o, o + n * t.nx), n, t.nx))
+  }
+  return out
+}
+// the particles' field for the tiles on screen: their own u, v from ov8 up;
+// ov2/ov4 tiles use their ov8 tile (read if it isn't loaded yet)
+function natFlowField() {
+  if (!nat.want) return null
+  const fields = [], keys = []
+  for (const w of nat.want.tiles) {
+    let a = w
+    while (a && a.f < 8) a = natParent(a)
+    if (!a) continue
+    const k = natKey(a)
+    if (keys.includes(k)) continue
+    const t = natGet(a)
+    if (!t) { const id = nat.id; natLoad(a).then(() => { if (id === nat.id) natSoon() }).catch(() => {}); continue }
+    if (!t.uv) continue
+    t.fields ??= natTileFields(t)
+    keys.push(k)
+    fields.push(...t.fields)
+  }
+  return fields.length ? { key: keys.join('|'), field: new MultiField(fields) } : null
+}
+const natPass = (d, t) => natMeta.tp[d * natMeta.NT + t]
+// a tile: { f, d, i, j } plus its track and line ranges at its level
+function natTile(f, d, i, j) {
+  const L = natMeta.lv[f]
+  return { f, d, i, j, t0: i * L.K, t1: Math.min(natMeta.NT, (i + 1) * L.K),
+           r0: j * L.R, r1: Math.min(L.rows, (j + 1) * L.R) }
+}
+function natExt(w) {
+  const L = natMeta.lv[w.f], E = natC128.has(nat.cycle) ? natExtFor(w.f, nat.cycle) : null
+  const o = ((w.d * L.ni + w.i) * L.nj + w.j) * 4
+  if (!E || !(E[o] === E[o])) return null
+  return { lonRange: [E[o], E[o + 1]], latRange: [E[o + 2], E[o + 3]] }
+}
+// tiles are kept per cycle, variable (+ velocities for particles) and set of passes
+const natSuffix = () => `${nat.varName}${nat.flow ? '+uv' : ''}:${nat.fk}`
+const natKey = (w) => `${w.f}:${nat.cycle}:${w.d}:${w.i}:${w.j}:${natSuffix()}`
+const natGet = (w) => natTiles.get(natKey(w))
+function natParent(w) {
+  if (w.f === 128) return null
+  if (w.f === 64) return natTile(128, w.d, 0, 0)
+  return natTile(2 * w.f, w.d, w.i >> 1, w.j >> 1)
+}
+function natKids(w) {
+  const f = w.f / 2, L = natMeta.lv[f], out = []
+  const [i0, i1, j0, j1] = w.f === 128 ? [0, L.ni, 0, L.nj] : [2 * w.i, 2 * w.i + 2, 2 * w.j, 2 * w.j + 2]
+  for (let i = i0; i < Math.min(i1, L.ni); i++) for (let j = j0; j < Math.min(j1, L.nj); j++) out.push(natTile(f, w.d, i, j))
+  return out
+}
+function natViewBox() {
+  const bd = map.getBounds()
+  return { W: bd.getWest(), E: bd.getEast(), S: bd.getSouth(), N: bd.getNorth() }
+}
+const natHits = (ex, v) => ex && ex.latRange[1] >= v.S && ex.latRange[0] <= v.N &&
+  [-360, 0, 360].some((s) => ex.lonRange[1] + s >= v.W && ex.lonRange[0] + s <= v.E)
+
+// the cell centres a level's meshes are interpolated from, filled in as
+// tiles need them (natNeedGeo), one store per cycle, direction and level
+function natGeoCur(f, d) {
+  const k = `${nat.cycle}:${d}:${f}`
+  if (!natGeo.has(k)) {
+    const n = natMeta.NT * natMeta.lv[f].geoRows
+    natGeo.set(k, { lat: new Float32Array(n * 5), lon: new Float32Array(n * 5), have: new Uint8Array(n) })
+  }
+  return natGeo.get(k)
+}
+// centres rows [ga, gb) of one track, longitude unwrapped near ref
+function natTrackGeo(f, d, t, entry, ga, gb, ref) {
+  const L = natMeta.lv[f], G = natGeoCur(f, d), rc = rowCentres(entry.num_lines, L.rowF), o = t * L.geoRows
+  ga = Math.max(0, ga); gb = Math.min(gb, rc.length)
+  while (ga < gb && !G.have[o + ga]) ga++
+  while (gb > ga && !G.have[o + gb - 1]) gb--
+  if (gb - ga < 2) return null
+  const lat = G.lat.slice((o + ga) * 5, (o + gb) * 5), lon = G.lon.slice((o + ga) * 5, (o + gb) * 5)
+  unwrapLon(lon, gb - ga, 5, ref)
+  return { entry, lat, lon, rowC: rc.slice(ga, gb) }
+}
+// geo rows a level-f line range needs (one centre row past each end)
+const natGeoRows = (f, r0, r1) => {
+  const g = natMeta.lv[f].rowF
+  return [Math.floor(r0 * f / g) - 1, Math.ceil(r1 * f / g) + 1]
+}
+
+// tile reads wait in a queue, at most NAT_ACTIVE at once; a read still
+// queued when its tile leaves the view is dropped (natUpdate), so after a
+// zoom or pan the new view's tiles are not stuck behind the old one's
+const NAT_ACTIVE = 12
+const natQueue = []
+let natActive = 0
+function natRun() {
+  while (natActive < NAT_ACTIVE && natQueue.length) {
+    const job = natQueue.shift()
+    natActive++
+    job.run().then(job.resolve, job.reject).finally(() => { natActive--; natRun() })
+  }
+}
+// one tile: values of every track in it, and the centres around it
+function natLoad(w, first = false) {
+  const k = natKey(w)
+  if (natTiles.has(k)) return Promise.resolve(natTiles.get(k))
+  if (natPending.has(k)) return natPending.get(k)
+  const cycle = nat.cycle, varName = nat.varName, v = VARS[varName]
+  const passes = nat.fk === 'all' ? null : nat.byPass       // the day views read only the day's passes
+  // particles over another variable: the velocities too, at the levels that have them
+  const flowUV = !v.vector && nat.flow && natHas(w.f, VEL)
+  const names = [...v.src, ...(flowUV ? VEL : [])]
+  const run = async () => {
+    const A = await Promise.all(names.map((n) => ovArr(`ov${w.f}/${n}`)))
+    const [ga, gb] = natGeoRows(w.f, w.r0, w.r1)
+    const [got] = await Promise.all([
+      Promise.all(A.map((a) => natRead(a, w, cycle, passes))),
+      natNeedGeo(w.f, w.d, w.t0, w.t1, Math.max(0, ga), Math.min(natMeta.lv[w.f].geoRows, gb), passes),
+    ])
+    const un = got.map((c, i) => unpack(A[i], c))
+    const uv = v.vector ? [un[0], un[1]] : flowUV ? un.slice(v.src.length) : null   // for the particles
+    const tile = { ...w, nx: got[0].shape[2], vals: combine(un.slice(0, v.src.length), v), uv, parts: new Map() }
+    natTiles.set(k, tile)
+    if (natTiles.size > NAT_CACHE) {
+      const keep = new Set([...(nat.want?.tiles ?? []), ...natRoots()].map(natKey))
+      for (const key of natTiles.keys()) {
+        if (natTiles.size <= NAT_CACHE) break
+        if (!keep.has(key)) natTiles.delete(key)
+      }
+    }
+    return tile
+  }
+  const p = new Promise((resolve, reject) => {
+    const job = { k, run, resolve, reject }
+    if (first) natQueue.unshift(job); else natQueue.push(job)
+    natRun()
+  }).finally(() => natPending.delete(k))
+  natPending.set(k, p)
+  return p
+}
+// drop queued reads of tiles no longer wanted
+// the view, for prefetch reads: kept while it is unchanged
+const natViewKey = () => `${nat.id}:${map.getZoom().toFixed(2)}:${map.getCenter().lng.toFixed(3)}:${map.getCenter().lat.toFixed(3)}`
+function natPrune(keep) {
+  for (let i = natQueue.length - 1; i >= 0; i--) {
+    const job = natQueue[i]
+    if (keep.has(job.k) || (job.view && job.view === natViewKey())) continue
+    natQueue.splice(i, 1)
+    natPending.delete(job.k)
+    job.reject(Object.assign(new Error('dropped'), { dropped: true }))
+  }
+}
+
+// a mesh of the tracks and lines of tile w, cut from loaded tile `src` (w
+// itself, or a coarser tile holding it); excl: Map track -> [[r0, r1), …]
+// level-8 lines to leave out (under native chunks)
+function natRegion(src, w, excl = null, exclKey = '', lazy = false) {
+  const rk = `${w.f}:${w.i}:${w.j}:${exclKey}`
+  if (src.parts.has(rk)) return src.parts.get(rk)
+  if (lazy && performance.now() > natBudget) { natMore = true; return undefined }   // next frame
+  const s = w.f / src.f, ex = natExt(w)
+  const ra = Math.max(src.r0, Math.floor(w.r0 * s)), rb = Math.min(src.r1, Math.ceil(w.r1 * s))
+  const ref = ex ? (ex.lonRange[0] + ex.lonRange[1]) / 2 : null
+  const items = [], nrT = src.r1 - src.r0
+  // flat: positions are interpolated from cell centres anyway, so a vertex
+  // every ~128 km along-track and only the two swath edges across (pixels
+  // are evenly spaced across the swath); 3D: a vertex every 2 cells
+  // (a vertex every 4 position rows of 128 lines, or every row of 8 lines)
+  const rowF = natMeta.lv[src.f].rowF
+  const mesh = elev ? { stride: 2, colStride: 2 } : { stride: Math.max(1, (rowF === 128 ? 4 : 1) * rowF / src.f), colStride: Infinity }
+  for (let t = w.t0; t < w.t1; t++) {
+    const entry = nat.byPass.get(natPass(w.d, t))
+    if (!entry) continue
+    const nr = Math.ceil(entry.num_lines / src.f)
+    let segs = [[ra, Math.min(rb, nr)]]
+    for (const [x0, x1] of excl?.get(t) ?? []) {
+      segs = segs.flatMap(([a, b]) => [[a, Math.min(b, x0)], [Math.max(a, x1), b]])
+    }
+    segs = segs.filter(([a, b]) => b > a)
+    if (!segs.length) continue
+    const [ga, gb] = natGeoRows(src.f, segs[0][0], segs[segs.length - 1][1])
+    const geo = natTrackGeo(src.f, w.d, t, entry, ga, gb, ref)
+    if (!geo) continue
+    for (const [a, b] of segs) {
+      const off = ((t - src.t0) * nrT + (a - src.r0)) * src.nx
+      items.push({ entry, values: src.vals.subarray(off, off + (b - a) * src.nx), ny: b - a, nx: src.nx,
+                   corners: natCorners(geo, src.f, a, b - a, src.nx, mesh) })
+    }
+  }
+  items.sort((a, b) => a.entry.time_start - b.entry.time_start)   // later passes on top
+  let part = null
+  if (items.length) {
+    let lo = Infinity, hi = -Infinity
+    for (const it of items) for (const x of it.corners.CLO) if (x === x) { lo = Math.min(lo, x); hi = Math.max(hi, x) }
+    part = { name: `nat-${natKey(src)}-${rk}`, blocks: buildBatch(items, mesh), lonRange: [lo, hi] }
+  }
+  src.parts.set(rk, part)
+  return part
+}
+
+// what to draw for tile w: itself if loaded; else, where finer tiles inside
+// it are loaded (at any depth, e.g. after zooming out), those, and the rest
+// of it cut from the nearest loaded coarser tile (at worst ov128, which is
+// always loaded)
+const natRoots = () => natDirs().map((d) => natTile(128, d, 0, 0))
+let natFiner = []                       // loaded tiles of this cycle and variable (natParts)
+const natHasFiner = (w) => natFiner.some((t) => t.f < w.f && t.d === w.d && t.t0 >= w.t0 && t.t1 <= w.t1 &&
+  t.r0 * t.f >= w.r0 * w.f && t.r1 * t.f <= w.r1 * w.f)
+function natCover(w, view = null) {
+  const t = natGet(w)
+  if (t) {
+    const ex = w.f === NAT_FINEST ? natExcl(w) : null
+    const part = natRegion(t, w, ex?.map, ex?.key, true)
+    if (part !== undefined) return [part]
+    // over this frame's budget: what stood in before, until a later frame builds it
+  }
+  if (w.f > 8 && natHasFiner(w)) {
+    return natKids(w).filter((k) => natExt(k) && (!view || natHits(natExt(k), view))).flatMap((k) => natCover(k, view))
+  }
+  for (let a = natParent(w); a; a = natParent(a)) {
+    const ta = natGet(a)
+    if (ta) return [natRegion(ta, w)]
+  }
+  return []
+}
+// level-8 lines of tile w's tracks under loaded native chunks
+function natExcl(w) {
+  const map_ = new Map(), keys = []
+  for (const [k, rec] of nat.native) {
+    if (!rec.part || rec.d !== w.d || rec.t < w.t0 || rec.t >= w.t1) continue
+    const a = rec.b * CHUNK / w.f, b = (rec.b + 1) * CHUNK / w.f
+    if (b <= w.r0 || a >= w.r1) continue
+    if (!map_.has(rec.t)) map_.set(rec.t, [])
+    map_.get(rec.t).push([a, b])
+    keys.push(k)
+  }
+  return keys.length ? { map: map_, key: keys.sort().join(',') } : null
+}
+// one native chunk's box (for loadChunk, passClick) from the centres
+// loaded so far
+function natBox(f, d, t, entry, b, ref) {
+  const l0 = b * CHUNK, l1 = Math.min(entry.num_lines, l0 + CHUNK)
+  const g = natMeta.lv[f].rowF
+  const geo = natTrackGeo(f, d, t, entry, Math.floor(l0 / g), Math.ceil(l1 / g), ref)
+  if (!geo) return null
+  const { lonRange: [lo, hi], latRange: [la0, la1] } = extent(geo.lat, geo.lon)
+  // the outer centres sit ~16 km inside the swath edges and ~16 km inside
+  // the chunk's ends: 0.25 deg covers both
+  const m = 0.25, k = m / Math.max(0.2, Math.cos(Math.max(Math.abs(la0), Math.abs(la1)) * Math.PI / 180))
+  return { b, l0, l1, lonStart: geo.lon[0], lonRange: [lo - k, hi + k], latRange: [la0 - m, la1 + m] }
+}
+
+// entries: the passes to draw (all of the cycle's, or a day's)
+async function showNative(cycle = +cycleSel.value, entries = byCycle.get(cycle) ?? []) {
+  const id = ++nat.id, varName = varSel.value
+  natHold = natShown.length ? natShown : null
+  const all = entries.length === (byCycle.get(cycle) ?? []).length
+  nat = { id, cycle, varName, want: null, native: new Map(), flow: flowOn(),
+          byPass: new Map(entries.map((e) => [e.pass, e])),
+          fk: all ? 'all' : `${entries[0].pass}-${entries.at(-1).pass}-${entries.length}` }   // which passes the tiles hold
+  for (const t of natTiles.values()) t.parts.clear()    // meshes hold the passes they draw
+  for (const k of natGeo.keys()) if (!k.startsWith(`${cycle}:`)) natGeo.delete(k)
+  el('readout').textContent = 'click swath for value'
+  el('meta').textContent = ''
+  render(); saveUrl()
+  await natLoadMeta(cycle)
+  if (id !== nat.id) return
+  NAT_FINEST = natFinestFor(varName) ?? NAT_LEVELS[NAT_LEVELS.length - 1]    // ov8 for the current
+  // ov128 (the whole cycle, ~1.3 MB per direction) stays loaded: what any
+  // area shows until its own tiles arrive
+  for (const r of natRoots()) natLoad(r, true).then(() => { if (id === nat.id) natSoon() }).catch(() => {})
+  natUpdate()
+}
+
+let natTimer = 0
+const natSoon = () => { if (!natTimer) natTimer = setTimeout(() => { natTimer = 0; render() }, 60) }
+// size on screen (device pixels) of one of tile w's cells, near the tile's
+// point nearest the bottom middle of the screen when the flat map is tilted
+// (nearest the camera), else nearest the centre (on the globe the bottom
+// middle can be near the edge of the globe, where cells look squashed)
+function natCellPx(w) {
+  const ex = natExt(w)
+  if (!ex) return 0
+  const cv = map.getCanvas()
+  const P = curProj !== 'globe' && map.getPitch() > 1 ? map.unproject([cv.clientWidth / 2, cv.clientHeight]) : map.getCenter()
+  const mid = (ex.lonRange[0] + ex.lonRange[1]) / 2
+  let lng = P.lng - 360 * Math.round((P.lng - mid) / 360)
+  // halfway between the tile's nearest point and its middle: the extent is
+  // a box around a slanted strip, so its nearest corner is often far off
+  lng = (Math.min(Math.max(lng, ex.lonRange[0]), ex.lonRange[1]) + mid) / 2
+  lng -= 360 * Math.round((lng - P.lng) / 360)        // the world copy on screen
+  const lat = Math.min((Math.min(Math.max(P.lat, ex.latRange[0]), ex.latRange[1]) + (ex.latRange[0] + ex.latRange[1]) / 2) / 2, 85)
+  const km = 0.25 * w.f
+  // the longer of a cell's east-west and north-south sides (on the globe one
+  // of them is foreshortened)
+  const a = map.project([lng, lat]), b = map.project([lng + km / (111.32 * Math.max(0.05, Math.cos(lat * Math.PI / 180))), lat])
+  const c = map.project([lng, Math.min(89.9, lat + km / 111.32)])
+  return Math.max(Math.hypot(a.x - b.x, a.y - b.y), Math.hypot(a.x - c.x, a.y - c.y)) * devicePixelRatio
+}
+// the tiles to draw: from the coarsest, each tile on screen is replaced by
+// its finer tiles while its cells are over 1.5 pixels (as map tiles are
+// picked), so a tilted view is fine near the camera and coarse far away.
+// Tiles of the finest level (ov2) whose cells are over NAT_NATIVE_PX pixels get native chunks (nat).
+function natWanted(view, dirs) {
+  const out = []
+  const some = (w) => { for (let t = w.t0; t < w.t1; t++) if (nat.byPass.has(natPass(w.d, t))) return true; return false }
+  const visit = (w) => {
+    if (!natHits(natExt(w), view) || (isDay() && !some(w))) return
+    const px = natCellPx(w)
+    // native where the finest stored level (ov2) would switch, also for a
+    // variable whose finest level is coarser (the current: ov8, already
+    // filtered, so 250 m adds nothing sooner)
+    if (w.f === NAT_FINEST) { w.nat = px > NAT_NATIVE_PX * NAT_FINEST / NAT_LEVELS[NAT_LEVELS.length - 1]; out.push(w); return }
+    if (px <= 1.5) { out.push(w); return }
+    for (const k of natKids(w)) visit(k)
+  }
+  for (const d of dirs) visit(natTile(128, d, 0, 0))
+  return out
+}
+// once a view is complete: the next coarser tiles over it, queued last, so a
+// zoom out by one level is already loaded (~1/4 more data)
+function natPrefetch(tiles) {
+  const seen = new Set()
+  for (const w of tiles) {
+    const p = natParent(w)
+    if (!p || p.f === 128 || seen.has(natKey(p))) continue
+    seen.add(natKey(p))
+    natLoad(p).catch(() => {})
+  }
+  natPrefetchCycles()
+}
+// and the cycles before and after this one: their ov128 (centres and the
+// variable's values, one chunk each), so stepping to them starts drawing at once
+// once a view is complete and the map rests, after the visitor has changed
+// cycle once (so browsing a single cycle costs nothing extra): the same tiles
+// of the next and previous cycle, at the back of the read queue (dropped if
+// the view changes). Only their bytes are kept (memoStore), so stepping a
+// cycle mostly reads from memory; ov2/ov4 tiles also need ov8's positions.
+let natNextT = 0, natStepping = false
+function natPrefetchNext() {
+  clearTimeout(natNextT)
+  if (!natStepping) return
+  const id = nat.id, tiles = nat.want?.tiles ?? [], src = VARS[nat.varName].src
+  natNextT = setTimeout(() => {
+    if (id !== nat.id || !natMeta) return
+    const view = natViewKey()
+    for (const c of [nat.cycle + 1, nat.cycle - 1]) {
+      if (!byCycle.has(c)) continue
+      for (const w of tiles) {
+        const run = async () => {
+          const A = await Promise.all(src.map((n) => ovArr(`ov${w.f}/${n}`)))
+          const jobs = A.map((a) => natRead(a, w, c))
+          if (w.f < 8) {
+            const [LA, LO] = await Promise.all([ovArr('ov8/latitude'), ovArr('ov8/longitude')])
+            const [ga, gb] = natGeoRows(w.f, w.r0, w.r1), rows = zarr.slice(Math.max(0, ga), Math.min(natMeta.lv[w.f].geoRows, gb))
+            for (let t = w.t0; t < w.t1; t++) {
+              const p = natMeta.tp[w.d * NAT_NT + t]
+              jobs.push(zarr.get(LA, [p, c, rows, null]), zarr.get(LO, [p, c, rows, null]))
+            }
+          }
+          await Promise.all(jobs)
+        }
+        natQueue.push({ k: `pre:${c}:${natKey(w)}`, view, run, resolve() {}, reject() {} })
+      }
+    }
+    natRun()
+  }, 500)
+}
+function natPrefetchCycles() {
+  if (isDay()) return
+  natPrefetchNext()
+  for (const c of [nat.cycle - 1, nat.cycle + 1]) {
+    if (!byCycle.has(c)) continue
+    natC128Load(c).catch(() => {})
+    for (const n of VARS[nat.varName].src) {
+      ovArr(`ov128/${n}`).then((A) => {
+        const k = `${A.path}:${c}`
+        if (!natWhole.has(k)) natWhole.set(k, zarr.get(A, [null, c, null, null]).catch((e) => { natWhole.delete(k); throw e }))
+      }).catch(() => {})
+    }
+  }
+}
+// load = false (while the map moves): only the tiles to draw, from what is
+// loaded; reads start when it stops
+function natUpdate(load = true) {
+  if (!natOn() || !natMeta || !natC128.has(nat.cycle)) return
+  const id = nat.id, view = natViewBox(), dirs = natDirs()
+  const tiles = natWanted(view, dirs)
+  nat.want = { tiles }
+  if (!load) { render(); return }
+  // stand-ins: where a tile to draw is missing and nothing finer than ov128
+  // is loaded over it, its ancestor two levels up (1/16 of its data) is read
+  // first, so the area shows ~4x coarser cells, not ov128, while it loads
+  const stand = new Map()
+  for (const w of tiles) {
+    if (natGet(w) || w.f >= 32) continue
+    let a = natParent(natParent(w)), near = null
+    for (let p = natParent(w); p; p = natParent(p)) if (natGet(p)) { near = p; break }
+    if (near && near.f <= a.f) continue
+    stand.set(natKey(a), a)
+  }
+  natPrune(new Set([...tiles, ...stand.values(), ...natRoots()].map(natKey)))
+  for (const a of stand.values()) natLoad(a).then(() => { if (id === nat.id) natSoon() }).catch((err) => { if (!err.dropped) console.error(err) })
+  const t0 = performance.now()
+  let pending = 0
+  const status = () => {
+    const n = tiles.filter(natGet).length, by = {}
+    for (const w of tiles) by[w.f] = (by[w.f] ?? 0) + 1
+    el('perf').textContent = Object.entries(by).sort((a, b) => b[0] - a[0]).map(([f, k]) => `ov${f} ${k}`).join(', ') +
+      ` tiles: ${n}/${tiles.length}` +
+      (n === tiles.length ? ` (${((performance.now() - t0) / 1000).toFixed(1)} s)` : '') +
+      (nat.native.size ? `, native ${[...nat.native.values()].filter((r) => r.part).length}/${nat.native.size} chunks` : '')
+  }
+  for (const w of tiles) {
+    if (natGet(w)) continue
+    pending++
+    natLoad(w).then(() => {
+      if (id !== nat.id) return
+      pending--; status(); natSoon()
+      if (pending) return
+      if (tiles.some((x) => x.nat)) natUpdate()                  // native boxes need the centres
+      else natPrefetch(tiles)
+    }).catch((err) => { if (!err.dropped) console.error(err) })
+  }
+  if (!pending) natPrefetch(tiles)
+  status()
+  // native chunks on screen, if few enough
+  const boxes = new Map()
+  for (const w of tiles) {
+    if (!w.nat || !natGet(w)) continue
+    const ex = natExt(w), ref = (ex.lonRange[0] + ex.lonRange[1]) / 2
+    for (let t = w.t0; t < w.t1; t++) {
+      const entry = nat.byPass.get(natPass(w.d, t))
+      if (!entry) continue
+      for (let b = Math.floor(w.r0 * w.f / CHUNK); b * CHUNK < Math.min(entry.num_lines, w.r1 * w.f); b++) {
+        const k = `${entry.pass}:${b}`
+        if (boxes.has(k)) continue
+        const box = natBox(w.f, w.d, t, entry, b, ref)
+        if (box && natHits(box, view)) boxes.set(k, { k, d: w.d, t, entry, box })
+      }
+    }
+  }
+  const nativeWant = boxes.size <= NAT_NATIVE_MAX ? [...boxes.values()] : []
+  const keep = new Set(nativeWant.map((x) => x.k))
+  for (const { k, d, t, entry, box } of nativeWant) {
+    if (nat.native.has(k)) continue
+    const rec = { d, t, b: box.b, entry, part: null }
+    nat.native.set(k, rec)
+    // real native positions; pixels are evenly spaced across the swath, so
+    // only its two edges, and every 32nd line (8 km) along-track
+    loadChunk({ entry, varName: nat.varName }, box, elev ? { stride: 4, colStride: 4 } : { stride: 32, colStride: Infinity }).then((part) => {
+      if (id !== nat.id || nat.native.get(k) !== rec) return
+      rec.part = part
+      status(); natSoon()
+    }).catch((err) => { nat.native.delete(k); console.error(err) })
+  }
+  for (const k of [...nat.native.keys()]) if (!keep.has(k)) nat.native.delete(k)
+  status()
+  render()
+}
+// 3D on/off: the meshes again from what is loaded (no new value reads)
+function natRemesh() {
+  for (const t of natTiles.values()) t.parts.clear()
+  nat.native?.clear()
+  natUpdate()
+}
+// render() parts, bottom first: per direction, what covers each tile on
+// screen, then the native chunks. In 3D the top direction sits a little
+// higher (zb, x the height multiplier).
+// New tiles' meshes are built at most NAT_BUDGET ms per frame (natRegion,
+// lazy); the rest keep their stand-ins and are built on the next frames, so
+// a batch of tiles arriving together doesn't stall one frame.
+const NAT_BUDGET = 6
+let natBudget = Infinity, natMore = false, natMoreF = 0
+// what was drawn before a new cycle, view or variable: kept on screen until
+// the new one has something to draw, so a switch never goes blank
+let natShown = [], natHold = null
+function natParts() {
+  const parts = []
+  if (!nat.want) return natHold ?? parts
+  natBudget = performance.now() + NAT_BUDGET
+  natMore = false
+  const post = `:${natSuffix()}`, view = natViewBox()
+  natFiner = [...natTiles.entries()].filter(([k]) => k.split(':')[1] === String(nat.cycle) && k.endsWith(post)).map(([, t]) => t)
+  ;natDirs().forEach((d, di) => {
+    const seen = new Set()
+    for (const w of nat.want.tiles) {
+      if (w.d !== d) continue
+      for (const p of natCover(w, view)) {
+        if (!p || seen.has(p.name)) continue
+        seen.add(p.name)
+        parts.push({ ...p, zb: 0.05 * di })
+      }
+    }
+    for (const [k, rec] of nat.native) {
+      if (rec.part && rec.d === d) parts.push({ name: `nat-native-${k}`, ...rec.part, zb: 0.05 * di })
+    }
+  })
+  if (natMore && !natMoreF) natMoreF = requestAnimationFrame(() => { natMoreF = 0; render() })
+  if (!parts.length && natHold) return natHold
+  natHold = null
+  natShown = parts
+  return parts
+}
+// clicks: tracks of the tiles on screen under the point, top first, read
+// from the native store
+async function natClick(lng, lat) {
+  if (!nat.want) return
+  el('readout').textContent = 'reading…'
+  const pt = { W: lng, E: lng, S: lat, N: lat }
+  for (const d of [...natDirs()].reverse()) {
+    const cands = []
+    for (const w of nat.want.tiles) {
+      if (w.d !== d || !natHits(natExt(w), pt)) continue
+      for (let t = w.t0; t < w.t1; t++) {
+        const entry = nat.byPass.get(natPass(d, t))
+        if (entry && !cands.some((c) => c.t === t)) cands.push({ t, entry, f: w.f })
+      }
+    }
+    cands.sort((a, b) => b.entry.time_start - a.entry.time_start)
+    for (const { t, entry, f } of cands) {
+      const boxes = []
+      for (let b = 0; b * CHUNK < entry.num_lines; b++) {
+        const box = natBox(f, d, t, entry, b, lng)
+        if (box) boxes.push(box)
+      }
+      const text = await passClick({ entry, boxes, varName: nat.varName }, lng, lat)
+      if (text) { el('readout').textContent = text; return }
+    }
+  }
+  el('readout').textContent = 'outside the swaths'
+}
+map.on('moveend', () => { if (natOn()) natUpdate() })
+// every frame while the map moves: the tiles to draw for the new view, from
+// what is loaded (a coarser tile where its own is not), so areas coming
+// into view are never blank
+let natMoveF = 0
+// and at most every NAT_MOVE_LOAD ms, reads for what is on screen then, so
+// they don't wait for the map to stop (a zoom animation, a scroll)
+const NAT_MOVE_LOAD = 250
+let natMoveLoad = 0
+map.on('move', () => {
+  if (!natOn()) return
+  if (!natMoveF) natMoveF = requestAnimationFrame(() => { natMoveF = 0; natUpdate(false) })
+  const now = performance.now()
+  if (now - natMoveLoad > NAT_MOVE_LOAD) { natMoveLoad = now; setTimeout(() => natUpdate(), 0) }
+})
 
 // ---------- 1 or 3 days of passes ----------
 // Every pass whose start time falls in the 1 or 3 UTC days ending on the
@@ -1133,6 +1821,12 @@ async function showDay() {
   el('readout').textContent = 'click swath for value'
   shown = []
   dayTotal = entries.length
+  // one cycle the overview repo holds, and a variable it has: its tiles
+  const cycles = [...new Set(entries.map((e) => e.cycle))]
+  natDay = cycles.length === 1 &&
+    await natLoadMeta(cycles[0]).then(() => natFinestFor(varName) !== null && natExtFor(128, cycles[0]).some((x) => x === x), () => false)
+  if (id !== loadId) return
+  if (natDay) { el('perf').textContent = ''; showNative(cycles[0], entries); return }
   render(); describe(); saveUrl()
   // coarse copies, a few at a time; each pass appears as soon as it is in
   let next = 0
@@ -1152,6 +1846,7 @@ async function showDay() {
 }
 // no info text (as in the other views): only the loading count
 function describeDay() {
+  if (natDay) return                       // the tiles' own loading line (natUpdate)
   el('meta').textContent = ''
   el('perf').textContent = shown.length < dayTotal ? `loading passes: ${shown.length}/${dayTotal}` : ''
 }
@@ -1166,7 +1861,7 @@ const cyclePasses = () => byCycle.get(+cycleSel.value) ?? []
 function fillPasses(cycle) {
   passSel.innerHTML = ''
   for (const p of byCycle.get(+cycle)) {
-    passSel.add(new Option(`${String(p.pass).padStart(3, '0')}  ${fmt(p.time_start).slice(5, 16)}`, key(p)))
+    passSel.add(new Option(`${pad3(p.pass)}  ${fmt(p.time_start).slice(5, 16)}`, key(p)))
   }
   passSlider.max = byCycle.get(+cycle).length - 1
 }
@@ -1193,6 +1888,7 @@ const step = (d) => {
   if (i >= 0 && i < list.length) show(list[i])
 }
 cycleSel.onchange = () => {
+  natStepping = true                       // from now on, the next/previous cycle's tiles are prefetched
   // keep the pass number; if the new cycle lacks it, take the nearest one it has
   const was = BY_KEY.get(passSel.value)?.pass
   fillPasses(cycleSel.value)
@@ -1200,24 +1896,25 @@ cycleSel.onchange = () => {
     const near = cyclePasses().reduce((a, b) => (Math.abs(b.pass - was) < Math.abs(a.pass - was) ? b : a))
     passSel.value = key(near)
   }
-  if (isComposite()) showComposite(); else show(BY_KEY.get(passSel.value))
+  reload()
 }
 passSel.onchange = () => show(BY_KEY.get(passSel.value))
-const reload = () => {
-  if (isComposite()) showComposite(); else if (isDay()) showDay(); else show(BY_KEY.get(passSel.value))
+// the current view again (new cycle, variable, 3D or particles)
+function reload() {
+  if (isNative()) showNative(); else if (isDay()) showDay(); else show(BY_KEY.get(passSel.value))
 }
 varSel.onchange = () => { applyVarDefaults(); showFlowRow(); reload() }
 el('chk3d').onchange = () => {
   set3d()
   if (elev && map.getPitch() < 20) map.easeTo({ pitch: 55 })
   if (!elev) map.easeTo({ pitch: 0, bearing: 0 })              // 3D off: back to the flat, north-up view
-  reload()
+  if (natOn()) natRemesh(); else reload()
   saveUrl()
 }
 el('exag3d').onchange = () => { if (el('chk3d').checked) { set3d(); render(); saveUrl() } }
 flowBox.onchange = () => { saveUrl(); reload() }
 addEventListener('keydown', (e) => {
-  if (['INPUT', 'SELECT'].includes(e.target.tagName) || isComposite()) return
+  if (['INPUT', 'SELECT'].includes(e.target.tagName) || isNative()) return
   const d = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0
   if (!d) return
   if (!isDay()) { step(d); return }
@@ -1230,7 +1927,7 @@ function saveUrl(entry = shown.length === 1 && !isDay() ? shown[0].entry : null)
   const c = map.getCenter()
   const q = new URLSearchParams(params)
   if (entry) { q.set('cycle', entry.cycle); q.set('pass', entry.pass) }
-  else if (isComposite()) { q.set('cycle', cycleSel.value); q.delete('pass') }
+  else if (isNative()) { q.set('cycle', cycleSel.value); q.delete('pass') }
   if (isDay()) q.set('day', fmtDay(DAYS[+daySlider.value])); else q.delete('day')
   q.set('var', varSel.value)
   if (flowBox.checked && !VARS[varSel.value].vector) q.set('flow', '1'); else q.delete('flow')
@@ -1240,7 +1937,6 @@ function saveUrl(entry = shown.length === 1 && !isDay() ? shown[0].entry : null)
   if (elev) q.set('3d', elev); else q.delete('3d')
   if (map.getPitch() > 0.5) q.set('pitch', map.getPitch().toFixed(0)); else q.delete('pitch')
   if (Math.abs(map.getBearing()) > 0.5) q.set('bearing', map.getBearing().toFixed(0)); else q.delete('bearing')
-  q.delete('fullzoom')
   if (tsPt) q.set('ts', `${tsPt.lat.toFixed(5)},${tsPt.lon.toFixed(5)}`); else q.delete('ts')
   if (marker) { const m = marker.getLngLat(); q.set('mark', `${m.lat.toFixed(5)},${m.lng.toFixed(5)}`) } else q.delete('mark')
   history.replaceState(null, '', `?${q}`)
@@ -1357,15 +2053,21 @@ el('askform').onsubmit = async (e) => {
   }
 }
 
-// ---------- "go to" button (bottom right): opens/closes the go-to box ----------
-const askBtn = document.createElement('button')
-askBtn.type = 'button'; askBtn.className = 'ask-btn'; askBtn.title = 'Go to: type a place and cycle'
-askBtn.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="1.8" stroke-linejoin="round" style="display:block;margin:auto">' +
-  '<path d="M4 5h16v11H10l-5 4v-4H4z"/><path d="M8 9.5h8M8 12.5h5"/></svg>'
-map.addControl({
-  onAdd() { const d = document.createElement('div'); d.className = 'maplibregl-ctrl maplibregl-ctrl-group'; d.append(askBtn); return d },
-  onRemove() {},
-}, 'bottom-right')
+// ---------- map buttons (bottom right): go to, ruler, time series ----------
+// a button in its own MapLibre control; icon: the SVG's shapes, 24 x 24
+function mapButton(title, icon) {
+  const b = document.createElement('button')
+  b.type = 'button'; b.className = 'mapbtn'; b.title = title
+  b.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="1.8" stroke-linejoin="round">${icon}</svg>`
+  map.addControl({
+    onAdd() { const d = document.createElement('div'); d.className = 'maplibregl-ctrl maplibregl-ctrl-group'; d.append(b); return d },
+    onRemove() {},
+  }, 'bottom-right')
+  return b
+}
+
+// "go to" button: opens/closes the go-to box
+const askBtn = mapButton('Go to: type a place and cycle', '<path d="M4 5h16v11H10l-5 4v-4H4z"/><path d="M8 9.5h8M8 12.5h5"/>')
 function setAskBox(open) {
   el('askbox').hidden = !open
   askBtn.classList.toggle('active', open)
@@ -1381,14 +2083,8 @@ addEventListener('keydown', (e) => { if (e.key === 'Escape' && !el('askbox').hid
 // again turns it off. Drawn as an SVG over the map so no layer covers it.
 let rulerOn = false, rulerPts = []
 const rulerSvg = el('ruler-svg')
-const rulerBtn = document.createElement('button')
-rulerBtn.type = 'button'; rulerBtn.className = 'ruler-btn'; rulerBtn.title = 'Measure a distance'
-rulerBtn.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="1.8" style="display:block;margin:auto">' +
-  '<rect x="1.5" y="7.5" width="21" height="9" rx="1"/><path d="M5.5 7.5v3.5M9.5 7.5v2M13.5 7.5v3.5M17.5 7.5v2"/></svg>'
-map.addControl({
-  onAdd() { const d = document.createElement('div'); d.className = 'maplibregl-ctrl maplibregl-ctrl-group'; d.append(rulerBtn); return d },
-  onRemove() {},
-}, 'bottom-right')
+const rulerBtn = mapButton('Measure a distance',
+  '<rect x="1.5" y="7.5" width="21" height="9" rx="1"/><path d="M5.5 7.5v3.5M9.5 7.5v2M13.5 7.5v3.5M17.5 7.5v2"/>')
 function setRuler(on) {
   rulerOn = on; rulerPts = []
   rulerBtn.classList.toggle('active', on)
@@ -1439,20 +2135,12 @@ function drawRuler() {
 
 // ---------- time series at a point ----------
 // The button (bottom right) turns it on; each map click then plots the
-// chosen variable at that 250 m cell in every cycle, ascending and
-// descending. Read from the cycle composites, <var>_cyc_*[cycle, lat, lon]:
-// one read per array gives all cycles. Each value sits at the start time of
-// the pass that filled the cell. Esc or the button again stops picking; the
-// box stays until closed. The point is kept in the URL (ts=lat,lon).
+// chosen variable at that point in every cycle, ascending and descending.
+// From the native swaths (tsNative). Esc stops picking (the box
+// stays); the button again or the box's x closes it. The point is kept in
+// the URL (ts=lat,lon).
 let tsOn = false, tsDot = null, tsRun = 0
-const tsBtn = document.createElement('button')
-tsBtn.type = 'button'; tsBtn.className = 'ts-btn'; tsBtn.title = 'Time series at a point'
-tsBtn.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="1.8" stroke-linejoin="round" style="display:block;margin:auto">' +
-  '<path d="M3.5 3.5v17h17"/><path d="M6.5 15l4-5 3.5 3.5 5.5-7"/></svg>'
-map.addControl({
-  onAdd() { const d = document.createElement('div'); d.className = 'maplibregl-ctrl maplibregl-ctrl-group'; d.append(tsBtn); return d },
-  onRemove() {},
-}, 'bottom-right')
+const tsBtn = mapButton('Time series at a point', '<path d="M3.5 3.5v17h17"/><path d="M6.5 15l4-5 3.5 3.5 5.5-7"/>')
 function setTs(on) {
   tsOn = on
   tsBtn.classList.toggle('active', on)
@@ -1465,14 +2153,14 @@ function closeTs() {
   tsDot?.remove(); tsDot = null
   if (tsPt) { tsPt = null; saveUrl() }
 }
-tsBtn.onclick = () => setTs(!tsOn)
+tsBtn.onclick = () => (tsOn || !el('tsbox').hidden ? closeTs() : setTs(true))
 el('tsclose').onclick = closeTs
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && tsOn) setTs(false) })
 map.on('click', (e) => { if (tsOn) tsAt(e.lngLat.lat, e.lngLat.lng) })
 varSel.addEventListener('change', () => { if (tsPt) tsAt(tsPt.lat, tsPt.lon) })
 
 function tsAt(lat, lon) {
-  lon = ((((lon + 180) % 360) + 360) % 360) - 180
+  lon = wrapLon(lon)
   tsPt = { lat, lon }
   el('tsbox').hidden = false
   if (!tsDot) {
@@ -1491,33 +2179,76 @@ async function tsRead(lat, lon) {
   el('tstitle').textContent = `${v.vector ? 'Current speed' : v.label}${v.units ? ` (${v.units})` : ''} at ${Math.abs(lat).toFixed(3)}°${lat < 0 ? 'S' : 'N'} ${Math.abs(lon).toFixed(3)}°${lon < 0 ? 'W' : 'E'}`
   el('tsmsg').textContent = 'reading…'
   el('tssvg').innerHTML = ''; el('tsinfo').textContent = ''
-  if (!compRoot) { compStore = await IcechunkStore.open(COMP); compRoot = zarr.root(compStore) }
-  const iy = Math.floor((lat + 90) / COMP_RES)
-  const ix = Math.floor((lon + 180) / COMP_RES)
-  const cycles = [...byCycle.keys()].sort((a, b) => a - b)
-  const c0 = cycles[0], c1 = cycles.at(-1) + 1
-  // one array over all cycles at the cell; NaN where no pass covered it
-  const col = async (name) => {
-    const a = await compArr(`0/${name}`)
-    const r = await zarr.get(a, [zarr.slice(c0, c1), iy, ix])
-    const s = a.attrs.scale_factor, f = a.attrs._FillValue
-    return Array.from(r.data, (x) => s === undefined ? x : x === f ? NaN : x * s)
-  }
-  const names = v.vector ? VEL : [v.src.length > 1 ? varSel.value : v.src[0]]
-  const series = await Promise.all(['_cyc_asc', '_cyc_desc'].map(async (suf) => {
-    const [pass, ...vals] = await Promise.all([col('pass' + suf), ...names.map((n) => col(n + suf))])
-    const pts = []
-    pass.forEach((p, i) => {
-      const y = vals.length === 2 ? Math.hypot(vals[0][i], vals[1][i]) : vals[0][i]
-      const e = p ? BY_KEY.get(`${c0 + i}:${p}`) : null
-      if (e && Number.isFinite(y)) pts.push({ t: e.time_start, y, cycle: c0 + i, pass: p })
-    })
-    return pts
-  }))
+  const series = await tsNative(lat, lon, v)
   if (run !== tsRun) return               // a newer click took over
   const n = series[0].length + series[1].length
   el('tsmsg').textContent = n ? '' : 'no data here'
   if (n) drawTs(series, v.units)
+}
+
+// From the native swaths: the passes whose ground track comes within half a
+// swath of the point (pass_tracks.bin; SWOT repeats its tracks every cycle),
+// and in each cycle the pixel nearest the point, from that cycle's own
+// latitude/longitude. The pixel is found in the pass's latest cycle from
+// the footprint. Repeat passes start at different points (pass 201 at
+// 37.2N 62.3W: line 57,522 to 57,866 over cycles 49-56) but end near the
+// same place, so in another cycle the point's line is about that line plus
+// the difference in num_lines (within 12 lines there): TS_LINES lines either
+// side of it are searched, and that cycle's footprint if the nearest pixel
+// is at the end of those lines. The pixel's own time. A nearest pixel over
+// TS_KM away: the point is outside the swath that cycle (past its edge).
+const TS_KM = 0.25, TS_LINES = 64
+async function tsNative(lat, lon, v) {
+  loadTracks()
+  await tracksLoading
+  if (!tracks) throw new Error('could not load the pass tracks')
+  const names = v.vector ? VEL : v.src
+  const A = await arrs(['time', 'footprint', ...names])
+  const fpLines = A.footprint.attrs.chunk_lines ?? 4000
+  const cycles = [...byCycle.keys()].sort((a, b) => a - b)
+  const x360 = ((lon % 360) + 360) % 360
+  const nearest = (e, l0, l1) => nearestPixel(e, l0, l1, lat, lon)
+  const value = async (n, e, line, px) => unpackOne(A[n], await zarr.get(A[n], [e.pass, e.cycle, line, px]))
+  const passes = passesInBox({ S: lat, N: lat, W: lon, E: lon, width: 0 })
+  el('tsmsg').textContent = `reading ${passes.length} passes × ${cycles.length} cycles…`
+  const per = await Promise.all(passes.map(async ({ pass }) => {
+    const es = cycles.map((c) => BY_KEY.get(`${c}:${pass}`)).filter(Boolean)
+    if (!es.length) return []
+    // the nearest pixel in the chunks whose footprint holds the point
+    const search = async (e) => {
+      const fp = (await zarr.get(A.footprint, [pass, e.cycle, null, null])).data
+      let at = null
+      for (let c = 0; c * 6 < fp.length; c++) {
+        const [a0, a1, o0, o1] = fp.subarray(c * 6, c * 6 + 4), m = 0.01
+        if (!(lat >= a0 - m && lat <= a1 + m)) continue
+        if (!((x360 >= o0 - m && x360 <= o1 + m) || (x360 + 360 >= o0 - m && x360 + 360 <= o1 + m))) continue
+        const b = await nearest(e, c * fpLines, Math.min(e.num_lines, (c + 1) * fpLines))
+        if (b && (!at || b.km < at.km)) at = b
+      }
+      return at
+    }
+    const ref = es.at(-1), at = await search(ref)
+    if (!at || at.km > 3) return []          // the track is near, but the swath misses the point
+    const out = await Promise.all(es.map(async (e) => {
+      let b = at
+      if (e !== ref) {
+        const guess = at.line + e.num_lines - ref.num_lines
+        const l0 = Math.max(0, guess - TS_LINES), l1 = Math.min(e.num_lines, guess + TS_LINES + 1)
+        b = l1 > l0 ? await nearest(e, l0, l1) : null
+        if (!b || (b.km > TS_KM && (b.line === l0 || b.line === l1 - 1))) b = await search(e)
+      }
+      if (!b || b.km > TS_KM) return null
+      const [t, ...vals] = await Promise.all([
+        zarr.get(A.time, [e.pass, e.cycle, b.line]),
+        ...names.map((n) => value(n, e, b.line, b.px)),
+      ])
+      const y = v.vector ? Math.hypot(vals[0], vals[1]) : vals.reduce((s, x) => s + x, 0)
+      return Number.isFinite(y) ? { t, y, cycle: e.cycle, pass, line: b.line, px: b.px, km: b.km } : null
+    }))
+    return out.filter(Boolean)
+  }))
+  const all = per.flat().sort((a, b) => a.t - b.t)
+  return [all.filter((p) => p.pass % 2 === 1), all.filter((p) => p.pass % 2 === 0)]   // ascending = odd
 }
 
 function drawTs(series, units) {
@@ -1555,17 +2286,16 @@ function drawTs(series, units) {
   svg.innerHTML = g
   svg.onclick = svg.onmouseover = (e) => { const i = e.target.dataset?.i; if (i !== undefined) el('tsinfo').textContent = info[i] }
 }
-if (params.get('ts')) { const [la, lo] = params.get('ts').split(',').map(parseFloat); if (Number.isFinite(la) && Number.isFinite(lo)) tsAt(la, lo) }
 
 // ---------- click readout ----------
 // No formula maps lat/lon to (line, pixel) on a curvilinear grid, so: find the
-// chunks whose extent covers the click, read that chunk's coordinates and
-// values again (one 4000-line chunk), and take the nearest pixel centre.
+// chunks whose extent covers the click, read their latitude/longitude, take
+// the nearest pixel centre, then read its values.
 map.on('click', async (e) => {
   if (rulerOn) return               // measuring: clicks place ruler points
   if (tsOn) return                  // picking a time-series point
   if (dataMode()) return            // the Data tab: clicks don't read values
-  if (isComposite()) { if (compRoot) compositeClick(e.lngLat.lng, e.lngLat.lat); return }
+  if (natOn()) { natClick(e.lngLat.lng, e.lngLat.lat); return }
   if (!shown.length) return
   el('readout').textContent = 'reading…'
   const { lng, lat } = e.lngLat
@@ -1585,31 +2315,16 @@ async function passClick(st, lng, lat) {
   })
   if (!cands.length) return null
   const { pass, cycle } = st.entry
-  const NAMES = ['latitude', 'longitude', 'ssha_unfiltered', 'mdt', 'sigma0']
-  const A = Object.fromEntries(await Promise.all(NAMES.map(async (k) => [k, await arr(k)])))
   let best = null
   for (const p of cands) {
-    const [la, lo] = await Promise.all(['latitude', 'longitude'].map((k) =>
-      zarr.get(A[k], [pass, cycle, zarr.slice(p.l0, p.l1), null]).then((c) => unpack(A[k], c))))
-    const k = Math.cos(lat * Math.PI / 180)
-    for (let i = 0; i < la.length; i++) {
-      let dx = lo[i] - lng
-      dx -= 360 * Math.round(dx / 360)
-      const d = (dx * k) ** 2 + (la[i] - lat) ** 2
-      if (!best || d < best.d) best = { d, p, i, lat: la[i], lon: lo[i] }
-    }
+    const b = await nearestPixel(st.entry, p.l0, p.l1, lat, lng)
+    if (b && (!best || b.km < best.km)) best = b
   }
-  const km = Math.sqrt(best.d) * 111.2
-  if (km > 0.4) return null
-  const line = best.p.l0 + Math.floor(best.i / NX), px = best.i % NX
-  const one = async (k) => {
-    const c = await zarr.get(A[k], [pass, cycle, line, px])
-    return c === A[k].attrs._FillValue ? NaN : c * A[k].attrs.scale_factor
-  }
+  if (!best || best.km > 0.4) return null
+  const { line, px } = best
   const vector = !!st.vec              // the current, or its particles on top
-  if (vector) for (const k of VEL) A[k] = await arr(k)
   const tide = st.varName === 'internal_tide'
-  if (tide) A.internal_tide = await arr('internal_tide')
+  const one = async (k) => { const a = await arr(k); return unpackOne(a, await zarr.get(a, [pass, cycle, line, px])) }
   const [su, mdt, s0, t, it, u, v] = await Promise.all([
     ...['ssha_unfiltered', 'mdt', 'sigma0'].map(one),
     arr('time').then((a) => zarr.get(a, [pass, cycle, line])),
@@ -1617,7 +2332,7 @@ async function passClick(st, lng, lat) {
     ...(vector ? VEL.map(one) : []),
   ])
   const f = (x, d = 4) => (Number.isFinite(x) ? x.toFixed(d) : 'fill')
-  const lon = ((best.lon + 180) % 360 + 360) % 360 - 180
+  const lon = wrapLon(best.lon)
   return `${fmt(t)} UTC\n` +
     `lat     ${best.lat.toFixed(5)}\nlon     ${lon.toFixed(5)}\n` +
     `pass ${pass}, cycle ${cycle}\n\n` + (vector ? currentText(u, v) : '') +
@@ -1676,7 +2391,7 @@ let dlBusy = false
 const dataMode = () => !el('datatab').hidden
 const aoiOn = () => el('dl-aoi').checked
 // the pass on screen: single-pass view only
-const viewedPass = () => (isComposite() || isDay() ? null : BY_KEY.get(passSel.value) ?? null)
+const viewedPass = () => (isDay() || isNative() ? null : BY_KEY.get(passSel.value) ?? null)
 {
   const box = el('dl-vars')
   for (const v of DL_VARS) {
@@ -1708,12 +2423,12 @@ function aoiBounds() {
   const ll = pts.map((p) => map.unproject(p))
   const ref = ll[0].lng
   const lons = ll.map((p) => p.lng - 360 * Math.round((p.lng - ref) / 360)), lats = ll.map((p) => p.lat)
-  const r2 = (x) => Math.round(x * 100) / 100, wrap = (x) => ((((x + 180) % 360) + 360) % 360) - 180
+  const r2 = (x) => Math.round(x * 100) / 100
   const W = Math.min(...lons), E = Math.max(...lons)
   if (![W, E, ...lats].every(Number.isFinite)) return null
   const S = r2(Math.max(-90, Math.min(...lats))), N = r2(Math.min(90, Math.max(...lats)))
   return E - W >= 360 ? { S, N, W: -180, E: 180, width: 360 }
-    : { S, N, W: r2(wrap(W)), E: r2(wrap(E)), width: E - W }
+    : { S, N, W: r2(wrapLon(W)), E: r2(wrapLon(E)), width: E - W }
 }
 // the box over typed coordinates: their outline's screen extent
 function aoiPlace() {
@@ -1806,12 +2521,7 @@ const ovPos = new Map()
 function ovLatLon(e) {
   const k = key(e)
   if (!ovPos.has(k)) {
-    ovPos.set(k, (async () => {
-      const nOv = Math.ceil(e.num_lines / OV)
-      const A = await Promise.all(['ov8/latitude', 'ov8/longitude'].map((n) => arr(n)))
-      const got = await Promise.all(A.map((a) => zarr.get(a, [e.pass, e.cycle, zarr.slice(0, nOv), null])))
-      return got.map((g, i) => unpack(A[i], g))
-    })())
+    ovPos.set(k, readLines(['ov8/latitude', 'ov8/longitude'], e, 0, Math.ceil(e.num_lines / OV)))
     ovPos.get(k).catch(() => ovPos.delete(k))
     if (ovPos.size > 8) ovPos.delete(ovPos.keys().next().value)
   }
@@ -1897,8 +2607,8 @@ function checkEdge(b, c, ps) {
 
 // the tab's state: which passes, the box, and whether a download can start
 const multiPass = () => aoiOn() && el('dl-mpass').checked
-// the cycle shown: the pass's, or the composite's (Multiple passes only)
-const dlCycle = () => viewedPass()?.cycle ?? (multiPass() && isComposite() ? +cycleSel.value : null)
+// the cycle shown: the pass's, or the cycle view's (Multiple passes only)
+const dlCycle = () => viewedPass()?.cycle ?? (multiPass() && isNative() ? +cycleSel.value : null)
 const dlRange = () => {
   const c = dlCycle()
   if (!el('dl-multi').checked) return [c, c]
@@ -1990,87 +2700,81 @@ const stamp = (s) => fmt(Math.floor(s)).replace(' ', 'T').replace(/[-:]/g, '')  
 const iso = (s) => fmt(Math.floor(s)).replace(' ', 'T') + 'Z'
 // one pass -> one NetCDF file, saved; throws when there is nothing to save
 async function dlPass(e, f, status) {
-  {
-    const vars = dlChosen()
-    const names = ['latitude', 'longitude', ...vars]
-    let l0 = 0, l1 = e.num_lines
-    if (f) {
-      status('finding the lines in the box…')
-      const lines = await dlOverview(e, f)
-      if (!lines) throw Object.assign(new Error('this pass does not cross the box'), { miss: true })
-      ;[l0, l1] = lines
-    }
-    const A = Object.fromEntries(await Promise.all([...names, 'time', 'cross_track_distance'].map(async (k) => [k, await arr(k)])))
-    const bytes = (l1 - l0) * NX * names.reduce((s, k) => s + (A[k].dtype === 'uint8' ? 1 : 4), 0)
-    if (bytes > DL_MAX_BYTES) {
-      throw new Error(`up to ${sizeText(bytes)}: ${DL_MAX_BYTES / 1e9} GB at most. ` +
-                      `${f ? 'Use a smaller box' : 'Set an area of interest'} or fewer variables.`)
-    }
-    status(`reading ${(l1 - l0).toLocaleString()} lines at 250 m…`)
-    const got = await Promise.all(names.map((k) => zarr.get(A[k], [e.pass, e.cycle, zarr.slice(l0, l1), null])))
-    const time = await zarr.get(A.time, [e.pass, e.cycle, zarr.slice(l0, l1)])
-    const ctd = await zarr.get(A.cross_track_distance, [e.pass, e.cycle, null])
-    const lat = got[0].data, lon = got[1].data, latFill = A.latitude.attrs._FillValue
-    const ls = A.latitude.attrs.scale_factor, os = A.longitude.attrs.scale_factor
-    // with a box: the lines with a pixel in it; else every line of the pass
-    let a = 0, b = l1 - l0 - 1
-    if (f) {
-      a = -1; b = -1
-      for (let x = 0; x < lat.length; x++) {
-        if (lat[x] !== latFill && dlIn(f, lat[x] * ls, lon[x] * os, 0)) {
-          const r = Math.floor(x / NX)
-          if (a < 0) a = r
-          b = r
-        }
-      }
-      if (a < 0) throw Object.assign(new Error('no pixel of this pass falls in the box'), { miss: true })
-    }
-    const n = b - a + 1
-    // copies (slice): the writer swaps bytes in place
-    const data = got.map((g) => g.data.slice(a * NX, (b + 1) * NX))
-    const t = time.data.slice(a, b + 1), tFirst = t[0], tLast = t[n - 1]   // the writer byte-swaps t
-    // the file's extent, as AVISO's attributes give it (longitude 0-360)
-    let la0 = Infinity, la1 = -Infinity, lo0 = Infinity, lo1 = -Infinity
-    for (let x = 0; x < data[0].length; x++) {
-      if (data[0][x] === latFill) continue
-      la0 = Math.min(la0, data[0][x]); la1 = Math.max(la1, data[0][x])
-      lo0 = Math.min(lo0, data[1][x]); lo1 = Math.max(lo1, data[1][x])
-    }
-    const attrsOf = (x) => Object.fromEntries(Object.entries(x.attrs).filter(([k]) => k !== '_Netcdf4Coordinates'))
-    const global = Object.fromEntries(Object.entries(ROOT_ATTRS).filter(([k, v]) =>
-      !['layout', 'overviews'].includes(k) && ['string', 'number'].includes(typeof v)))
-    const version = ROOT_ATTRS.product_version ?? '3.0'
-    const where = f && `latitude ${f.S} to ${f.N}, longitude ${f.W} to ${f.E}`
-    const blob = writeNetCDF({
-      dims: [['num_lines', n], ['num_pixels', NX]],
-      attrs: {
-        ...global,
-        cdm_data_type: 'Swath', processing_level: 'L3', platform: 'Swot', temporality: e.temporality,
-        time_coverage_start: iso(tFirst), time_coverage_end: iso(tLast),
-        geospatial_lat_min: la0 * ls, geospatial_lat_max: la1 * ls, geospatial_lon_min: lo0 * os, geospatial_lon_max: lo1 * os,
-        history: `${new Date().toISOString()} written in the browser by swot-l3-native's viewer ` +
-                 `(https://github.com/Originaljsx/swot-l3-native): cycle ${e.cycle}, pass ${e.pass}, ` +
-                 (f ? `lines ${l0 + a} to ${l0 + b} of AVISO's file: the lines crossing ${where}, full swath width`
-                   : 'the whole pass'),
-        ...(f ? { subset_box: where, subset_first_line: l0 + a, subset_last_line: l0 + b } : {}),
-      },
-      vars: [
-        { name: 'time', type: 'double', dims: ['num_lines'], attrs: attrsOf(A.time), data: t },
-        { name: 'cross_track_distance', type: 'double', dims: ['num_pixels'], attrs: attrsOf(A.cross_track_distance), data: ctd.data.slice() },
-        ...names.map((k, i) => {
-          const u8 = A[k].dtype === 'uint8'
-          return { name: k, type: u8 ? 'byte' : 'int', dims: ['num_lines', 'num_pixels'], data: data[i],
-                   attrs: { ...attrsOf(A[k]), ...(u8 ? { _Unsigned: 'true' } : {}) } }
-        }),
-      ],
-    })
-    const pad = (x) => String(x).padStart(3, '0')
-    const name = `SWOT_L3_LR_SSH_Unsmoothed_${pad(e.cycle)}_${pad(e.pass)}_${stamp(tFirst)}_${stamp(tLast)}_v${version}` +
-                 (f ? `_lat${f.S}_${f.N}_lon${f.W}_${f.E}` : '') + '.nc'
-    const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name })
-    document.body.append(link); link.click(); link.remove()
-    setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+  const vars = dlChosen()
+  const names = ['latitude', 'longitude', ...vars]
+  let l0 = 0, l1 = e.num_lines
+  if (f) {
+    status('finding the lines in the box…')
+    const lines = await dlOverview(e, f)
+    if (!lines) throw Object.assign(new Error('this pass does not cross the box'), { miss: true })
+    ;[l0, l1] = lines
   }
+  const A = await arrs([...names, 'time', 'cross_track_distance'])
+  const bytes = (l1 - l0) * NX * names.reduce((s, k) => s + (A[k].dtype === 'uint8' ? 1 : 4), 0)
+  if (bytes > DL_MAX_BYTES) {
+    throw new Error(`up to ${sizeText(bytes)}: ${DL_MAX_BYTES / 1e9} GB at most. ` +
+                    `${f ? 'Use a smaller box' : 'Set an area of interest'} or fewer variables.`)
+  }
+  status(`reading ${(l1 - l0).toLocaleString()} lines at 250 m…`)
+  const got = await Promise.all(names.map((k) => zarr.get(A[k], [e.pass, e.cycle, zarr.slice(l0, l1), null])))
+  const time = await zarr.get(A.time, [e.pass, e.cycle, zarr.slice(l0, l1)])
+  const ctd = await zarr.get(A.cross_track_distance, [e.pass, e.cycle, null])
+  const lat = got[0].data, lon = got[1].data, latFill = A.latitude.attrs._FillValue
+  const ls = A.latitude.attrs.scale_factor, os = A.longitude.attrs.scale_factor
+  // with a box: the lines with a pixel in it; else every line of the pass
+  let a = 0, b = l1 - l0 - 1
+  if (f) {
+    a = -1; b = -1
+    for (let x = 0; x < lat.length; x++) {
+      if (lat[x] !== latFill && dlIn(f, lat[x] * ls, lon[x] * os, 0)) {
+        const r = Math.floor(x / NX)
+        if (a < 0) a = r
+        b = r
+      }
+    }
+    if (a < 0) throw Object.assign(new Error('no pixel of this pass falls in the box'), { miss: true })
+  }
+  const n = b - a + 1
+  // copies (slice): the writer swaps bytes in place
+  const data = got.map((g) => g.data.slice(a * NX, (b + 1) * NX))
+  const t = time.data.slice(a, b + 1), tFirst = t[0], tLast = t[n - 1]   // the writer byte-swaps t
+  // the file's extent, as AVISO's attributes give it (longitude 0-360)
+  let la0 = Infinity, la1 = -Infinity, lo0 = Infinity, lo1 = -Infinity
+  for (let x = 0; x < data[0].length; x++) {
+    if (data[0][x] === latFill) continue
+    la0 = Math.min(la0, data[0][x]); la1 = Math.max(la1, data[0][x])
+    lo0 = Math.min(lo0, data[1][x]); lo1 = Math.max(lo1, data[1][x])
+  }
+  const attrsOf = (x) => Object.fromEntries(Object.entries(x.attrs).filter(([k]) => k !== '_Netcdf4Coordinates'))
+  const global = Object.fromEntries(Object.entries(ROOT_ATTRS).filter(([k, v]) =>
+    !['layout', 'overviews'].includes(k) && ['string', 'number'].includes(typeof v)))
+  const version = ROOT_ATTRS.product_version ?? '3.0'
+  const where = f && `latitude ${f.S} to ${f.N}, longitude ${f.W} to ${f.E}`
+  const blob = writeNetCDF({
+    dims: [['num_lines', n], ['num_pixels', NX]],
+    attrs: {
+      ...global,
+      cdm_data_type: 'Swath', processing_level: 'L3', platform: 'Swot', temporality: e.temporality,
+      time_coverage_start: iso(tFirst), time_coverage_end: iso(tLast),
+      geospatial_lat_min: la0 * ls, geospatial_lat_max: la1 * ls, geospatial_lon_min: lo0 * os, geospatial_lon_max: lo1 * os,
+      history: `${new Date().toISOString()} written in the browser by swot-l3-native's viewer ` +
+               `(https://github.com/Originaljsx/swot-l3-native): cycle ${e.cycle}, pass ${e.pass}, ` +
+               (f ? `lines ${l0 + a} to ${l0 + b} of AVISO's file: the lines crossing ${where}, full swath width`
+                 : 'the whole pass'),
+      ...(f ? { subset_box: where, subset_first_line: l0 + a, subset_last_line: l0 + b } : {}),
+    },
+    vars: [
+      { name: 'time', type: 'double', dims: ['num_lines'], attrs: attrsOf(A.time), data: t },
+      { name: 'cross_track_distance', type: 'double', dims: ['num_pixels'], attrs: attrsOf(A.cross_track_distance), data: ctd.data.slice() },
+      ...names.map((k, i) => {
+        const u8 = A[k].dtype === 'uint8'
+        return { name: k, type: u8 ? 'byte' : 'int', dims: ['num_lines', 'num_pixels'], data: data[i],
+                 attrs: { ...attrsOf(A[k]), ...(u8 ? { _Unsigned: 'true' } : {}) } }
+      }),
+    ],
+  })
+  saveFile(blob, `SWOT_L3_LR_SSH_Unsmoothed_${pad3(e.cycle)}_${pad3(e.pass)}_${stamp(tFirst)}_${stamp(tLast)}_v${version}` +
+                 (f ? `_lat${f.S}_${f.N}_lon${f.W}_${f.E}` : '') + '.nc')
 }
 // the files of dlList: one per pass, same box. The box is the one set when
 // Download was clicked. With Multiple passes, a pass whose track came near
@@ -2106,8 +2810,9 @@ el('dl-go').onclick = dlGo
 // browser, loaded on the first click only (~40 MB, then cached). The viewer
 // reads the data as for the map and hands figure.py plain arrays; the colour
 // range and colormap are the View tab's, the extent is the box.
-// Sources: the pass on screen (native swath) or one cycle composite
-// (ascending or descending, not both stacked).
+// Sources: the pass on screen (native swath); in a native swath view, every
+// pass of the cycle crossing the box (native swaths, drawn as the view
+// stacks them).
 // The figure is of the variable on screen. FIG_VARS: the variables a figure
 // can be made of (not the current), with the plot's title, colorbar label and
 // unit scale (m -> cm).
@@ -2118,15 +2823,14 @@ const FIG_VARS = {
   internal_tide:   { title: 'Internal tide (HRET22)', cbar: 'internal tide (cm)', scale: 100 },
 }
 const FIG_MAX_PX = 8e6                 // native pixels read for a figure, at most
-const FIG_MAX_CELLS = 50e6             // composite cells read for a figure, at most (browser memory)
 const PYODIDE = 'https://cdn.jsdelivr.net/pyodide/v314.0.7/full/'
 let figBusy = false, figMsg = '', python = null       // figMsg: the last figure's outcome
-const figSource = () => viewedPass() ? 'pass' : ['_cyc_asc', '_cyc_desc'].includes(viewSel.value) ? viewSel.value : null
+const figSource = () => viewedPass() ? 'pass' : isNative() ? 'native' : null
 function figUpdate(b) {
   el('fig-go').hidden = !aoiOn()
   const why = !aoiOn() || figBusy ? ''
     : !FIG_VARS[varSel.value] ? `Figures: ${Object.keys(FIG_VARS).map((k) => VARS[k].label).join(', ')} only for now (View tab, variable).`
-    : !figSource() ? 'Figures: single pass, or the ascending or the descending composite.' : ''
+    : !figSource() ? 'Figures: the single pass or the cycle views (ascending, descending, all passes).' : ''
   if (!figBusy) el('fig-status').textContent = why || figMsg
   el('fig-go').disabled = figBusy || !b || !!why
 }
@@ -2153,52 +2857,43 @@ async function figPassData(e, f, v) {
   if (!lines) throw new Error('this pass does not cross the box')
   const [l0, l1] = lines
   if ((l1 - l0) * NX > FIG_MAX_PX) throw new Error('the box is too large for a figure: make it smaller')
-  const names = ['latitude', 'longitude', ...VARS[v].src]
-  const A = Object.fromEntries(await Promise.all([...names, 'time'].map(async (k) => [k, await arr(k)])))
-  const got = await Promise.all(names.map((k) => zarr.get(A[k], [e.pass, e.cycle, zarr.slice(l0, l1), null])))
-  const time = await zarr.get(A.time, [e.pass, e.cycle, zarr.slice(l0, l1)])
-  const [lat, lon, ...vals] = decodeAll(A, names, got)
+  const [[lat, lon, ...vals], time] = await Promise.all([
+    readLines(['latitude', 'longitude', ...VARS[v].src], e, l0, l1),
+    arr('time').then((a) => zarr.get(a, [e.pass, e.cycle, zarr.slice(l0, l1)])),
+  ])
   const t = fmt(time.data[time.data.length >> 1])             // the middle line, as F1
-  const pad = (x) => String(x).padStart(3, '0')
   return {
-    kind: 'swath', lat, lon, values: combine(vals, VARS[v]), ny: l1 - l0, nx: NX,
+    kind: 'swaths', swaths: [{ lat, lon, values: combine(vals, VARS[v]), ny: l1 - l0, nx: NX }],
     title: `${FIG_VARS[v].title}, 250 m\n${t} UTC`,
-    suptitle: `SWOT L3 Unsmoothed   pass ${pad(e.pass)}   cycle ${pad(e.cycle)}   ${t.slice(0, 10)}`,
-    name: `SWOT_L3_LR_SSH_Unsmoothed_${pad(e.cycle)}_${pad(e.pass)}_${stamp(e.time_start)}`,
+    suptitle: `SWOT L3 Unsmoothed   pass ${pad3(e.pass)}   cycle ${pad3(e.cycle)}   ${t.slice(0, 10)}`,
+    name: `SWOT_L3_LR_SSH_Unsmoothed_${pad3(e.cycle)}_${pad3(e.pass)}_${stamp(e.time_start)}`,
   }
 }
-// one cycle composite: the cells of the box, always from level 0 (0.0025 deg),
-// never a coarser level (user's request 2026-11-02)
-async function figCompData(suffix, f, v, cycle) {
-  if (!compRoot) { compStore = await IcechunkStore.open(COMP); compRoot = zarr.root(compStore) }
-  const a = await compArr(`0/${v}${suffix}`)
-  const [, ny, nx] = a.shape, res = 360 / nx
-  const cells = Math.ceil((f.N - f.S) / res) * Math.ceil(f.width / res)
-  if (cells > FIG_MAX_CELLS) {
-    throw new Error(`the box is ${(cells / 1e6).toFixed(0)} M cells at 0.0025°, ${FIG_MAX_CELLS / 1e6} M at most: make it smaller`)
-  }
-  const iy0 = Math.max(0, Math.floor((f.S + 90) / res)), iy1 = Math.min(ny, Math.ceil((f.N + 90) / res))
-  const ix0 = Math.floor(((((f.W + 180) % 360) + 360) % 360) / res), w = Math.min(nx, Math.ceil(f.width / res) + 1)
-  // across the antimeridian: two reads, east of it after west of it
-  const parts = ix0 + w <= nx ? [[ix0, ix0 + w]] : [[ix0, nx], [0, ix0 + w - nx]]
-  const got = await Promise.all(parts.map(([x0, x1]) => zarr.get(a, [cycle, zarr.slice(iy0, iy1), zarr.slice(x0, x1)])))
-  const h = iy1 - iy0, values = new Float32Array(h * w)
-  let off = 0
-  for (const [k, g] of got.entries()) {
-    const vals = unpack(a, g), pw = parts[k][1] - parts[k][0]
-    for (let r = 0; r < h; r++) values.set(vals.subarray(r * pw, (r + 1) * pw), r * w + off)
-    off += pw
-  }
-  const x0 = -180 + ix0 * res, y0 = -90 + iy0 * res
-  const ps = byCycle.get(cycle) ?? []
-  const dir = suffix === '_cyc_asc' ? 'ascending' : 'descending'
-  const pad = (x) => String(x).padStart(3, '0')
-  const span = ps.length ? `${fmt(ps[0].time_start).slice(0, 10)} to ${fmt(ps.at(-1).time_start).slice(0, 10)}` : ''
+// every pass of the cycle in the view's directions that crosses the box: its
+// native lines in the box, as for the single pass; ascending under
+// descending (as the view draws them), then oldest under newest
+async function figNativeData(f, v, cycle, dirs) {
+  loadTracks()
+  await tracksLoading
+  if (!tracks) throw new Error('could not load the pass tracks')
+  const es = passesInBox(f).map(({ pass }) => BY_KEY.get(`${cycle}:${pass}`))
+    .filter((e) => e && dirs.includes(e.pass % 2))
+    .sort((a, b) => dirs.indexOf(a.pass % 2) - dirs.indexOf(b.pass % 2) || a.time_start - b.time_start)
+  const found = (await Promise.all(es.map(async (e) => ({ e, lines: await dlOverview(e, f) })))).filter((x) => x.lines)
+  if (!found.length) throw new Error('no pass of this cycle crosses the box')
+  const px = found.reduce((n, { lines: [l0, l1] }) => n + (l1 - l0) * NX, 0)
+  if (px > FIG_MAX_PX) throw new Error(`the box holds ${(px / 1e6).toFixed(0)} M pixels at 250 m, ${FIG_MAX_PX / 1e6} M at most: make it smaller`)
+  const swaths = await Promise.all(found.map(async ({ e, lines: [l0, l1] }) => {
+    const [lat, lon, ...vals] = await readLines(['latitude', 'longitude', ...VARS[v].src], e, l0, l1)
+    return { lat, lon, values: combine(vals, VARS[v]), ny: l1 - l0, nx: NX }
+  }))
+  const t = found.map(({ e }) => e.time_start), d0 = fmt(Math.min(...t)).slice(0, 10), d1 = fmt(Math.max(...t)).slice(0, 10)
+  const dir = dirs.length === 2 ? 'all' : dirs[0] === 1 ? 'ascending' : 'descending'
   return {
-    kind: 'grid', values, ny: h, nx: w, extent: [x0, x0 + w * res, y0, y0 + h * res],
-    title: `${FIG_VARS[v].title}\n${span}`,
-    suptitle: `SWOT L3 Unsmoothed   cycle ${pad(cycle)}   ${dir} composite`,
-    name: `SWOT_L3_LR_SSH_Unsmoothed_${pad(cycle)}${suffix}`,
+    kind: 'swaths', swaths,
+    title: `${FIG_VARS[v].title}, 250 m\n${d0 === d1 ? d0 : `${d0} to ${d1}`}`,
+    suptitle: `SWOT L3 Unsmoothed   cycle ${pad3(cycle)}   ${dir} passes (${found.map(({ e }) => e.pass).join(', ')})`,
+    name: `SWOT_L3_LR_SSH_Unsmoothed_${pad3(cycle)}_${dir}_passes`,
   }
 }
 async function figGo() {
@@ -2214,18 +2909,16 @@ async function figGo() {
   try {
     const first = !python
     status(first ? 'loading Python, matplotlib and cartopy (first time only)…' : 'reading the data…')
-    const [py, d] = await Promise.all([loadPython(), src === 'pass' ? figPassData(viewedPass(), f, v) : figCompData(src, f, v, +cycleSel.value)])
-    if (!d.values.some(Number.isFinite)) throw new Error(`no ${VARS[v].label} in the box`)
+    const [py, d] = await Promise.all([loadPython(),
+      src === 'pass' ? figPassData(viewedPass(), f, v) : figNativeData(f, v, +cycleSel.value, NAT_VIEWS[viewSel.value])])
+    if (!(d.swaths ?? [d]).some((x) => x.values.some(Number.isFinite))) throw new Error(`no ${VARS[v].label} in the box`)
     status('drawing…')
     await new Promise((r) => setTimeout(r, 0))            // let the status show before Python blocks
     const spec = { ...d, box: { S: f.S, N: f.N, W: f.W, width: f.width }, scale: FIG_VARS[v].scale, cbar: FIG_VARS[v].cbar,
                    vmin, vmax, cmap: cmapName, stops: COLORMAPS[cmapName] }
     const fn = py.globals.get('make_figure'), out = fn(spec), png = out.toJs()
     out.destroy(); fn.destroy()
-    const name = `${d.name}_${v}_lat${f.S}_${f.N}_lon${f.W}_${f.E}.png`
-    const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([png], { type: 'image/png' })), download: name })
-    document.body.append(link); link.click(); link.remove()
-    setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+    saveFile(new Blob([png], { type: 'image/png' }), `${d.name}_${v}_lat${f.S}_${f.N}_lon${f.W}_${f.E}.png`)
     figMsg = `saved in ${((performance.now() - t0) / 1000).toFixed(1)} s`
   } catch (err) {
     console.error(err)
@@ -2242,16 +2935,18 @@ showFlowRow()
 if (curProj === 'globe') setProjection('globe')
 // the linked cycle, else the newest; the linked pass, else the cycle's first
 cycleSel.value = byCycle.has(+params.get('cycle')) ? +params.get('cycle') : Math.max(...byCycle.keys())
-const start = BY_KEY.get(`${cycleSel.value}:${params.get('pass')}`) ?? byCycle.get(+cycleSel.value)[0]
 fillPasses(cycleSel.value)
-showRows()
-if (isComposite()) showComposite()
-else if (isDay()) { attachDeck(); passSel.disabled = cycleSel.disabled = true; showDay() }
-else { attachDeck(); show(start) }
+passSel.value = key(BY_KEY.get(`${cycleSel.value}:${params.get('pass')}`) ?? byCycle.get(+cycleSel.value)[0])
+showView()
 if (params.get('tab') === 'data') setTab(true)
+// a time-series point from the URL, once everything it uses is set up
+if (params.get('ts')) { const [la, lo] = params.get('ts').split(',').map(parseFloat); if (Number.isFinite(la) && Number.isFinite(lo)) tsAt(la, lo) }
+// for page tests (headless Chrome): __ready once started, and the internals they poke
+window.__viewer = {
+  map, stars, currents, tsAt, natClick,
+  nat: { natWanted, natCellPx, natTile, natViewBox, natCover, natGet, natParts, natUpdate, render: () => render(), state: () => nat },
+}
 window.__ready = true
-window.__map = map
-window.__stars = stars
 </script>
 </body>
 </html>

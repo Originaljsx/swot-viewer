@@ -71,7 +71,7 @@ Fields (null = leave unchanged):
 - zoom: web-map zoom. 1-2 globe, 3 ocean basin, 4-5 a large region (~1000-2000 km), 6-7 a feature ~100-400 km (eddies, a current meander, a bump), 8-9 ~20-50 km, 10+ fine detail. SWOT's swath is ~120 km wide with 250 m pixels.
 - cycle: a cycle number from the list below. One cycle = 21 days. If the user gives a date or month, use the cycle covering it. If no cycle or date is asked for, null.
 - variable: one of the ids below.
-- view: one of the ids below. Composites cover the whole ocean for a cycle; a single pass is one ~120 km wide strip. If the user names a place but not a pass and the current view is "pass", "1day" or "3day", choose "_cyc_asc".
+- view: one of the ids below. The cycle views (ascending, descending, all passes) cover the whole ocean for a cycle; a single pass is one ~120 km wide strip. If the user names a place but not a pass and the current view is "pass", "1day" or "3day", choose "nat_asc".
 - pass: only with view "pass", a pass number the user asked for.
 - date: only with views "1day"/"3day", the day as YYYY-MM-DD.
 - flow: true to draw geostrophic current particles on top of another variable, false to remove them; null otherwise.
