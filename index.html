@@ -322,7 +322,8 @@ import { MapboxOverlay } from 'https://esm.sh/@deck.gl/mapbox@9.4.0?deps=@deck.g
 import * as zarr from 'https://esm.sh/zarrita@0.7.5'      // same version zarr-layer loads
 import { IcechunkStore } from 'https://esm.sh/icechunk-js@0.6.0'
 import { writeNetCDF } from './netcdf3.js'
-import { SwathLayer, buildBlocks, buildBatch, BLOCK } from './swath-layer.js'
+import { SwathLayer, buildBlocks } from './swath-layer.js'
+import { buildBatch, corners, seg } from './swath-mesh.js'
 import { CurrentOverlay, SwathField, MultiField } from './currents.js'
 import { StarBackground } from './stars.js'
 import { ask, loadSettings, saveSettings, forgetSettings, keyOf, DEFAULTS as ASK_DEFAULTS } from './ask.js'
@@ -1177,48 +1178,49 @@ function rowCentres(n, rowF = 128) {
   }
   return natRowC.get(k)
 }
-// x in index space -> [k, t]: interpolate between centres k and k+1 (t may be
-// < 0 or > 1: linear extrapolation past the ends)
-function natSeg(x, cs) {
-  let k = 0
-  while (k < cs.length - 2 && x > cs[k + 1]) k++
-  return [k, (x - cs[k]) / (cs[k + 1] - cs[k])]
-}
-// corners of cells [r0, r0 + ny) x [0, nx) of a level with f native pixels
-// per cell, for buildBatch: interpolated bilinearly from cell centres (geo: a
-// run of the track's centre rows, with their row centres). Cell edges sit
-// halfway between native pixels, and the outer edges are the swath's own
-// (pixel -0.5 and 518.5). Only the corners buildBatch takes for `mesh` (its
-// rows every `stride` lines of each BLOCK-line run, its columns every
-// `colStride` and the last) are computed; the rest are NaN.
-function natCorners(geo, f, r0, ny, nx, mesh) {
-  const { lat, lon, rowC, entry } = geo, W = 5
-  const CLA = new Float32Array((ny + 1) * (nx + 1)).fill(NaN), CLO = new Float32Array((ny + 1) * (nx + 1)).fill(NaN)
-  const js = [], is = []
-  for (let j = 0; j < nx; j += mesh.colStride) js.push(j)
-  js.push(nx)
-  for (let b = 0; b < ny; b += BLOCK) {
-    const e = Math.min(b + BLOCK, ny)
-    for (let i = b; i < e; i += mesh.stride) is.push(i)
-    is.push(e)
-  }
-  const cols = js.map((j) => [j, ...natSeg(Math.min(j * f, NX) - 0.5, COL_CENTRES)])
-  for (const i of is) {
-    const [k, t] = natSeg(Math.min((r0 + i) * f, entry.num_lines) - 0.5, rowC)
-    for (const [j, m, u] of cols) {
-      const at = (A) => {
-        const a = A[k * W + m], b = A[k * W + m + 1], c = A[(k + 1) * W + m], d = A[(k + 1) * W + m + 1]
-        return (a * (1 - u) + b * u) * (1 - t) + (c * (1 - u) + d * u) * t
+const natSeg = seg                      // swath-mesh.js
+// the meshes of the native views (natRegion, natChunk) are built by a few
+// workers (mesh-worker.js: corners + buildBatch of swath-mesh.js), so tiles
+// and 250 m chunks arriving together don't stall the map. One job per worker
+// at a time, from a queue: a job whose wanted() is false when its turn comes
+// (its tile left the view, or newer 250 m chunks replaced its cut-out) is
+// dropped unbuilt, so after a pan the workers don't build what is gone.
+// make() -> items [{ values (own buffer), ny, nx, f, r0, geo }], called at
+// dispatch; resolves { blocks, lonRange }
+const natMesh = (() => {
+  const n = Math.max(1, Math.min(2, (navigator.hardwareConcurrency || 4) - 2))
+  const pool = Array.from({ length: n }, () => new Worker(new URL('./mesh-worker.js', import.meta.url), { type: 'module' }))
+  const busy = new Array(n).fill(null), queue = []
+  const pump = () => {
+    for (let k = 0; k < n; k++) {
+      while (!busy[k] && queue.length) {
+        const job = queue.shift()
+        if (job.wanted && !job.wanted()) { job.reject(Object.assign(new Error('dropped'), { dropped: true })); continue }
+        try {
+          const items = job.make(), out = new Set()
+          for (const it of items) out.add(it.values.buffer).add(it.geo.lat.buffer).add(it.geo.lon.buffer)
+          busy[k] = job
+          pool[k].postMessage({ items, mesh: job.mesh, NX }, [...out])
+        } catch (e) { job.reject(e) }
       }
-      CLA[i * (nx + 1) + j] = at(lat)
-      CLO[i * (nx + 1) + j] = at(lon)
     }
   }
-  return { CLA, CLO }
-}
+  pool.forEach((w, k) => {
+    w.onmessage = ({ data }) => {
+      const job = busy[k]
+      busy[k] = null
+      if (data.error) job.reject(new Error(data.error)); else job.resolve(data)
+      pump()
+    }
+  })
+  return (make, mesh, wanted = null) => new Promise((resolve, reject) => {
+    queue.push({ make, mesh, wanted, resolve, reject })
+    pump()
+  })
+})()
 
 // cell centres of cells [r0, r0 + ny) x [0, nx) of level f, interpolated
-// from the track's centre rows as natCorners does (for the particles)
+// from the track's centre rows as corners() (swath-mesh.js) does (for the particles)
 function natCellCentres(geo, f, r0, ny, nx) {
   const { lat, lon, rowC, entry } = geo, W = 5
   const LAT = new Float32Array(ny * nx), LON = new Float32Array(ny * nx)
@@ -1327,7 +1329,7 @@ function natTrackGeo(f, d, t, entry, ga, gb, ref) {
   if (gb - ga < 2) return null
   const lat = G.lat.slice((o + ga) * 5, (o + gb) * 5), lon = G.lon.slice((o + ga) * 5, (o + gb) * 5)
   unwrapLon(lon, gb - ga, 5, ref)
-  return { entry, lat, lon, rowC: rc.slice(ga, gb) }
+  return { entry, lat, lon, rowC: rc.slice(ga, gb), colC: COL_CENTRES, numLines: entry.num_lines }
 }
 // geo rows a level-f line range needs (one centre row past each end)
 const natGeoRows = (f, r0, r1) => {
@@ -1402,10 +1404,14 @@ function natPrune(keep) {
 // a mesh of the tracks and lines of tile w, cut from loaded tile `src` (w
 // itself, or a coarser tile holding it); excl: Map track -> [[r0, r1), …]
 // level-8 lines to leave out (under native chunks)
-function natRegion(src, w, excl = null, exclKey = '', lazy = false) {
-  const rk = `${w.f}:${w.i}:${w.j}:${exclKey}`
-  if (src.parts.has(rk)) return src.parts.get(rk)
-  if (lazy && performance.now() > natBudget) { natMore = true; return undefined }   // next frame
+function natRegion(src, w, excl = null, exclKey = '', lazy = false, ask = true) {
+  const rk = `${w.f}:${w.i}:${w.j}:${exclKey}`, wk = `${w.f}:${w.i}:${w.j}`
+  const parts = src.parts, got = parts.get(rk)
+  if (got !== undefined && got !== NAT_PENDING) return got
+  // lazy: built by a mesh worker; until then what this tile drew before (if
+  // anything; undefined: the caller draws a stand-in). ask = false: only
+  // what is built already, no new job
+  if (lazy && (got === NAT_PENDING || !ask)) return src.last?.get(wk)
   const s = w.f / src.f, ex = natExt(w)
   const ra = Math.max(src.r0, Math.floor(w.r0 * s)), rb = Math.min(src.r1, Math.ceil(w.r1 * s))
   const ref = ex ? (ex.lonRange[0] + ex.lonRange[1]) / 2 : null
@@ -1429,20 +1435,48 @@ function natRegion(src, w, excl = null, exclKey = '', lazy = false) {
     const [ga, gb] = natGeoRows(src.f, segs[0][0], segs[segs.length - 1][1])
     const geo = natTrackGeo(src.f, w.d, t, entry, ga, gb, ref)
     if (!geo) continue
+    const g = { lat: geo.lat, lon: geo.lon, rowC: geo.rowC, colC: geo.colC, numLines: geo.numLines }
     for (const [a, b] of segs) {
       const off = ((t - src.t0) * nrT + (a - src.r0)) * src.nx
-      items.push({ entry, values: src.vals.subarray(off, off + (b - a) * src.nx), ny: b - a, nx: src.nx,
-                   corners: natCorners(geo, src.f, a, b - a, src.nx, mesh) })
+      items.push({ ts: entry.time_start, values: src.vals.subarray(off, off + (b - a) * src.nx), ny: b - a, nx: src.nx,
+                   f: src.f, r0: a, geo: g })
     }
   }
-  items.sort((a, b) => a.entry.time_start - b.entry.time_start)   // later passes on top
-  let part = null
-  if (items.length) {
-    let lo = Infinity, hi = -Infinity
-    for (const it of items) for (const x of it.corners.CLO) if (x === x) { lo = Math.min(lo, x); hi = Math.max(hi, x) }
-    part = { name: `nat-${natKey(src)}-${rk}`, blocks: buildBatch(items, mesh), lonRange: [lo, hi] }
+  items.sort((a, b) => a.ts - b.ts)   // later passes on top
+  const name = `nat-${natKey(src)}-${rk}`
+  if (!items.length) { parts.set(rk, null); return null }
+  if (lazy) {
+    parts.set(rk, NAT_PENDING)
+    // the worker gets its own copies (values are views into the tile's array)
+    const make = () => {
+      const geos = new Map()
+      return items.map((it) => {
+        if (!geos.has(it.geo)) geos.set(it.geo, { ...it.geo, lat: it.geo.lat.slice(), lon: it.geo.lon.slice() })
+        return { ...it, values: it.values.slice(), geo: geos.get(it.geo) }
+      })
+    }
+    // still wanted: w on screen, and for a tile's own finest mesh, its
+    // cut-out still that of the 250 m chunks loaded now
+    const id = nat.id, kw = natKey(w), own = src.f === w.f
+    const wanted = () => id === nat.id && src.parts === parts && natSeen.has(kw) &&
+      (!own || w.f !== NAT_FINEST || (natExcl(w)?.key ?? '') === exclKey)
+    natMesh(make, mesh, wanted).then(({ blocks, lonRange }) => {
+      if (src.parts !== parts) return                  // meshes dropped meanwhile (cycle, 3D)
+      const part = { name, blocks, lonRange }
+      parts.set(rk, part)
+      ;(src.last ??= new Map()).set(wk, part)
+      natRedraw()
+    }).catch((err) => { if (src.parts === parts) parts.delete(rk); if (!err.dropped) console.error(err) })
+    return src.last?.get(wk)
   }
-  src.parts.set(rk, part)
+  // stand-ins cut from a coarser tile: small, built here at once
+  let lo = Infinity, hi = -Infinity
+  for (const it of items) {
+    it.corners = corners(it.geo, it.f, it.r0, it.ny, it.nx, mesh, NX)
+    for (const x of it.corners.CLO) if (x === x) { lo = Math.min(lo, x); hi = Math.max(hi, x) }
+  }
+  const part = { name, blocks: buildBatch(items, mesh), lonRange: [lo, hi] }
+  parts.set(rk, part)
   return part
 }
 
@@ -1454,20 +1488,30 @@ const natRoots = () => natDirs().map((d) => natTile(128, d, 0, 0))
 let natFiner = []                       // loaded tiles of this cycle and variable (natParts)
 const natHasFiner = (w) => natFiner.some((t) => t.f < w.f && t.d === w.d && t.t0 >= w.t0 && t.t1 <= w.t1 &&
   t.r0 * t.f >= w.r0 * w.f && t.r1 * t.f <= w.r1 * w.f)
+let natSeen = new Set()                 // tiles the last frame drew (natParts), for natRegion's wanted()
 function natCover(w, view = null) {
+  natSeen.add(natKey(w))
   const t = natGet(w)
   if (t) {
     const ex = w.f === NAT_FINEST ? natExcl(w) : null
     const part = natRegion(t, w, ex?.map, ex?.key, true)
     if (part !== undefined) return [part]
-    // over this frame's budget: what stood in before, until a later frame builds it
+    // its mesh not built yet: a stand-in below
   }
   if (w.f > 8 && natHasFiner(w)) {
     return natKids(w).filter((k) => natExt(k) && (!view || natHits(natExt(k), view))).flatMap((k) => natCover(k, view))
   }
+  // a stand-in cut from the nearest loaded coarser tile, built by a worker;
+  // until then a coarser one already built, at worst ov128's (small, built
+  // here)
+  let asked = false
   for (let a = natParent(w); a; a = natParent(a)) {
     const ta = natGet(a)
-    if (ta) return [natRegion(ta, w)]
+    if (!ta) continue
+    if (!natParent(a)) return [natRegion(ta, w)]
+    const p = natRegion(ta, w, null, '', true, !asked)
+    asked = true
+    if (p !== undefined) return [p]
   }
   return []
 }
@@ -1484,7 +1528,27 @@ function natExcl(w) {
   }
   return keys.length ? { map: map_, key: keys.sort().join(',') } : null
 }
-// one native chunk's box (for loadChunk, passClick) from the centres
+// one native chunk of the native views (lines box.l0 to box.l1 of a pass):
+// only its values are read. Its corners come from ov8's cell centres (every
+// ov8 cell, 2 km apart, already read for the ov2 tile under it), which match
+// the stored 250 m latitude/longitude to ~1 m (median; 99% within 10 m,
+// checked on passes 201 and 202 of cycle 56 where SSHA is valid; only the
+// empty nadir gap and outer edge columns, whose stored positions are noisy,
+// differ more). Reading latitude and longitude too was 3x the bytes.
+async function natChunk(entry, box, mesh, wanted = null) {
+  const v = VARS[nat.varName], nl = entry.num_lines, ny = box.l1 - box.l0
+  const g0 = Math.max(0, Math.floor(box.l0 / 8) - 1), g1 = Math.min(Math.ceil(nl / 8), Math.ceil(box.l1 / 8) + 1)
+  const [LA, LO] = await Promise.all([ovArr('ov8/latitude'), ovArr('ov8/longitude')])
+  const sel = [entry.pass, entry.cycle, zarr.slice(g0, g1), null]
+  const [vals, la, lo] = await Promise.all([readLines(v.src, entry, box.l0, box.l1), zarr.get(LA, sel), zarr.get(LO, sel)])
+  const lat = unpack(LA, la), lon = unpack(LO, lo)
+  unwrapLon(lon, g1 - g0, la.shape[1], box.lonStart)
+  const geo = { lat, lon, rowC: rowCentres(nl, 8).slice(g0, g1), colC: rowCentres(NX, 8), numLines: nl }
+  const items = [{ values: combine(vals, v), ny, nx: NX, f: 1, r0: box.l0, geo }]
+  const { blocks } = await natMesh(() => items, mesh, wanted)
+  return { b: box.b, blocks, lonRange: box.lonRange }
+}
+// one native chunk's box (for natChunk, passClick) from the centres
 // loaded so far
 function natBox(f, d, t, entry, b, ref) {
   const l0 = b * CHUNK, l1 = Math.min(entry.num_lines, l0 + CHUNK)
@@ -1506,7 +1570,7 @@ async function showNative(cycle = +cycleSel.value, entries = byCycle.get(cycle) 
   nat = { id, cycle, varName, want: null, native: new Map(), flow: flowOn(),
           byPass: new Map(entries.map((e) => [e.pass, e])),
           fk: all ? 'all' : `${entries[0].pass}-${entries.at(-1).pass}-${entries.length}` }   // which passes the tiles hold
-  for (const t of natTiles.values()) t.parts.clear()    // meshes hold the passes they draw
+  for (const t of natTiles.values()) { t.parts = new Map(); t.last = null }    // meshes hold the passes they draw
   for (const k of natGeo.keys()) if (!k.startsWith(`${cycle}:`)) natGeo.delete(k)
   el('readout').textContent = 'click swath for value'
   el('meta').textContent = ''
@@ -1694,13 +1758,14 @@ function natUpdate(load = true) {
     if (nat.native.has(k)) continue
     const rec = { d, t, b: box.b, entry, part: null }
     nat.native.set(k, rec)
-    // real native positions; pixels are evenly spaced across the swath, so
-    // only its two edges, and every 32nd line (8 km) along-track
-    loadChunk({ entry, varName: nat.varName }, box, elev ? { stride: 4, colStride: 4 } : { stride: 32, colStride: Infinity }).then((part) => {
+    // a vertex at the swath's two edges (pixels are evenly spaced across it)
+    // every 32nd line (8 km) along-track; dropped unbuilt if the chunk is no
+    // longer wanted when a mesh worker gets to it
+    natChunk(entry, box, elev ? { stride: 4, colStride: 4 } : { stride: 32, colStride: Infinity }, () => id === nat.id && nat.native.get(k) === rec).then((part) => {
       if (id !== nat.id || nat.native.get(k) !== rec) return
       rec.part = part
       status(); natSoon()
-    }).catch((err) => { nat.native.delete(k); console.error(err) })
+    }).catch((err) => { if (nat.native.get(k) === rec) nat.native.delete(k); if (!err.dropped) console.error(err) })
   }
   for (const k of [...nat.native.keys()]) if (!keep.has(k)) nat.native.delete(k)
   status()
@@ -1708,26 +1773,26 @@ function natUpdate(load = true) {
 }
 // 3D on/off: the meshes again from what is loaded (no new value reads)
 function natRemesh() {
-  for (const t of natTiles.values()) t.parts.clear()
+  for (const t of natTiles.values()) { t.parts = new Map(); t.last = null }
   nat.native?.clear()
   natUpdate()
 }
 // render() parts, bottom first: per direction, what covers each tile on
 // screen, then the native chunks. In 3D the top direction sits a little
 // higher (zb, x the height multiplier).
-// New tiles' meshes are built at most NAT_BUDGET ms per frame (natRegion,
-// lazy); the rest keep their stand-ins and are built on the next frames, so
-// a batch of tiles arriving together doesn't stall one frame.
-const NAT_BUDGET = 6
-let natBudget = Infinity, natMore = false, natMoreF = 0
+// New tiles' meshes are built by the mesh workers (natRegion, lazy); until
+// one arrives its tile keeps its stand-in, and each arrival redraws once on
+// the next frame.
+const NAT_PENDING = { pending: true }
+let natRedrawF = 0
+const natRedraw = () => { if (!natRedrawF) natRedrawF = requestAnimationFrame(() => { natRedrawF = 0; render() }) }
 // what was drawn before a new cycle, view or variable: kept on screen until
 // the new one has something to draw, so a switch never goes blank
 let natShown = [], natHold = null
 function natParts() {
   const parts = []
   if (!nat.want) return natHold ?? parts
-  natBudget = performance.now() + NAT_BUDGET
-  natMore = false
+  natSeen = new Set()
   const post = `:${natSuffix()}`, view = natViewBox()
   natFiner = [...natTiles.entries()].filter(([k]) => k.split(':')[1] === String(nat.cycle) && k.endsWith(post)).map(([, t]) => t)
   ;natDirs().forEach((d, di) => {
@@ -1744,7 +1809,6 @@ function natParts() {
       if (rec.part && rec.d === d) parts.push({ name: `nat-native-${k}`, ...rec.part, zb: 0.05 * di })
     }
   })
-  if (natMore && !natMoreF) natMoreF = requestAnimationFrame(() => { natMoreF = 0; render() })
   if (!parts.length && natHold) return natHold
   natHold = null
   natShown = parts
