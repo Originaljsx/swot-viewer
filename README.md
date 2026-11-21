@@ -14,3 +14,32 @@ DEPLOY.md). The same viewer is also at
 
 The older regridded L2 viewer (cycles 42–43) that used this name is now
 [swot-viewer-l2](https://github.com/Originaljsx/swot-viewer-l2).
+
+## End goal
+
+A public web page that shows the whole SWOT L3 250 m mission, from the globe
+down to single pixels, with no server behind it: the browser reads the
+Icechunk store directly from cloud storage and draws it with WebGL.
+
+How the pieces fit:
+
+| piece | where | what it does |
+|---|---|---|
+| pipeline | [swot-l3-unsmoothed-icechunk](https://github.com/Originaljsx/swot-l3-unsmoothed-icechunk) (same files as swot-l3-native) | downloads each pass from AVISO and writes the store: native 250 m arrays, map levels, pass index, one tag per cycle |
+| store | S3, behind a CDN | `SWOT_L3_LR_SSH_Unsmoothed_v3.icechunk`, read over HTTPS |
+| viewer | this repo (source in swot-l3-native) | static page; reads the chunks in view and draws them |
+
+Where it stands (2026-11-20):
+
+- **Now:** the page reads a test store in a personal AWS account, cycles
+  47–56 (1.6 TB).
+- **Next:** build every science cycle (1 to the newest, about 8.7 TB) on the
+  work EC2 instance into the work bucket,
+  `s3://aqacf-image-archive/zarr/SWOT_L3_LR_SSH_Unsmoothed_v3.icechunk`.
+  Steps: `HANDOFF.md` in the pipeline repo.
+- **Then:** put a public HTTPS route (CDN with CORS and byte-range requests)
+  in front of the work bucket, and point a viewer site at it. The work store
+  gets a new site; this one keeps reading the test store until then. The
+  viewer takes the store from its link: `?store=<https URL of the store>`.
+- **Later:** new passes added automatically as AVISO publishes them; the
+  1-day Cal/Val phase (cycles 474–578) as a separate store.
