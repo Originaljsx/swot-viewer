@@ -12,6 +12,40 @@ export function seg(x, cs) {
   while (k < cs.length - 2 && x > cs[k + 1]) k++
   return [k, (x - cs[k]) / (cs[k + 1] - cs[k])]
 }
+// AVISO's files leave out the lines of a data gap: from one line to the next
+// the time jumps (16 s to 13 min seen) and so does the ground (100 to 5000
+// km), with no empty lines in between. A mesh joined across such a jump
+// stretches a cell or two over it. geoRuns splits a track's centre rows
+// where two neighbours are further apart than 1.5x their line spacing (at
+// most LINE_KM per line) + 1 km: [{ k0, k1, lo, hi }], centre rows k0..k1
+// and the native lines lo..hi they surely cover (-/+Infinity at the track's
+// own ends). A centre averaged across a jump (both its steps too long) is
+// in no run, and the lines under it are left out (at most one centre row
+// each side). geo: as for corners, with rowF (native lines per centre row).
+export const LINE_KM = 0.25
+export function geoRuns(geo) {
+  const { lat, lon, rowC, colC, rowF } = geo, W = colC.length, m = W >> 1, n = rowC.length, h = (rowF - 1) / 2
+  const runs = []
+  let k0 = 0
+  for (let k = 0; k < n; k++) {
+    let cut = k === n - 1
+    if (!cut) {
+      const a = lat[k * W + m], b = lat[(k + 1) * W + m]
+      const dl = ((((lon[(k + 1) * W + m] - lon[k * W + m]) % 360) + 540) % 360) - 180
+      const km = 111.32 * Math.hypot(dl * Math.cos((a + b) * Math.PI / 360), b - a)
+      cut = km > 1.5 * LINE_KM * (rowC[k + 1] - rowC[k]) + 1
+    }
+    if (cut) { if (k > k0) runs.push({ k0, k1: k }); k0 = k + 1 }
+  }
+  return runs.map((r) => ({ ...r, lo: r.k0 === 0 ? -Infinity : Math.ceil(rowC[r.k0] - h),
+                            hi: r.k1 === n - 1 ? Infinity : Math.floor(rowC[r.k1] + h) }))
+}
+// geo cut to centre rows k0..k1
+export function subGeo(geo, k0, k1) {
+  const W = geo.colC.length
+  return { ...geo, lat: geo.lat.slice(k0 * W, (k1 + 1) * W), lon: geo.lon.slice(k0 * W, (k1 + 1) * W), rowC: geo.rowC.slice(k0, k1 + 1) }
+}
+
 // corners of cells [r0, r0 + ny) x [0, nx) of a level with f native pixels
 // per cell (f = 1: the native pixels), for buildBatch: interpolated
 // bilinearly from cell centres. geo: { lat, lon (rows x colC.length centres,
