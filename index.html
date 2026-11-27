@@ -438,6 +438,8 @@ const NX = 519
 // withRangeCoalescing; icechunk-js takes it as an option); ?coalesce=0: off
 const COALESCE = params.get('coalesce') !== '0'
 const icOpts = COALESCE ? { withRangeCoalescing: zarr.withRangeCoalescing } : {}
+// ?branch= reads another branch of the repo (e.g. recut-test), not main
+if (params.get('branch')) icOpts.branch = params.get('branch')
 const root = zarr.root(await IcechunkStore.open(STORE, icOpts))
 const arrays = new Map()
 const arr = (name) => {
@@ -1041,9 +1043,12 @@ const NAT_CACHE = 800                     // tiles kept in memory
 const NAT_DPR = Math.min(devicePixelRatio || 1, +(params.get('dpr') ?? 1))
 // reads one view may start, at most: the passes of each tile at a level
 // stored one pass per chunk (ov128 is one read). Over it, the whole view
-// goes one level coarser, so a large screen or a tilted view can't start
-// thousands of reads (?reads=N to change).
-const NAT_MAX_READS = +(params.get('reads') ?? 600)
+// goes one level coarser (?reads=N to change). Measured 2026-11-27
+// (tools/bench_views.py, throttled 50 Mbit/s): full-detail desktop views of
+// the Pacific need ~1,000 reads (1.2 s), all passes ~2,400 (3.8 s); 600
+// pushed them to ov128. The phone stall of 2026-11-26 was ~10,000. 3000
+// leaves room above the busiest measured view.
+const NAT_MAX_READS = +(params.get('reads') ?? 3000)
 // the native view's state: { id, cycle, varName, byPass: pass -> entry,
 // want: { tiles } to draw, native: loaded native chunks }
 let nat = { id: 0 }
@@ -1137,8 +1142,10 @@ async function natLoadMeta(cycle) {
       const ref = `ov${f}/${Object.values(VARS)[0].src[0]}`      // ssha_unfiltered (L3), ssha_karin_2 (L2)
       try { a = await ovArr(ref) } catch { ovArrays.delete(ref); continue }
       const [K, R] = NAT_TILES[f], rows = a.shape[2], rowF = f < 8 ? 8 : 128
+      // band: lines per chunk when a chunk holds every pass of the cycle (ov128;
+      // ov64 and ov32 after the re-cut), else 0 (one pass per chunk)
       lv[f] = { K, R, rows, nx: a.shape[3], ni: Math.ceil(NAT_NT / K), nj: Math.ceil(rows / R),
-                geoRows: Math.ceil(NAT_LMAX / rowF), rowF }
+                geoRows: Math.ceil(NAT_LMAX / rowF), rowF, band: a.chunks[0] > 1 ? a.chunks[2] : 0 }
       have.push(f)
     }
     const finest = +(params.get('finest') ?? 0)
@@ -1238,20 +1245,33 @@ async function natNeedGeo(f, d, t0, t1, ga, gb, passes = null) {
     }
   }))
 }
-const natWhole = new Map()                // `${array}:${cycle}` -> every pass, for levels stored as one chunk per cycle
+// levels whose chunks hold every pass of a cycle: ov128 (whole cycle), and
+// after the re-cut (tools/recut_levels.py) ov64 (whole cycle) and ov32
+// (bands of lines = bands of latitude). Each band is read and decoded once:
+// `${array}:${cycle}:${band}` -> every pass, lines of that band
+const natWhole = new Map()
+function natBand(A, cycle, b) {
+  const k = `${A.path}:${cycle}:${b}`, B = A.chunks[2]
+  if (!natWhole.has(k)) natWhole.set(k, zarr.get(A, [null, cycle, zarr.slice(b * B, Math.min(A.shape[2], (b + 1) * B)), null])
+    .catch((e) => { natWhole.delete(k); throw e }))
+  return natWhole.get(k)
+}
 // a tile's values, lines [r0, r1) of each of its passes (or only those in
 // `passes`), as one (tracks, lines, pixels) array
 async function natRead(A, w, cycle, passes = null) {
   const nr = w.r1 - w.r0, nx = A.shape[3], fill = A.attrs._FillValue, r1 = Math.min(A.shape[2], w.r1)
   const data = new Int32Array((w.t1 - w.t0) * nr * nx).fill(fill)
-  if (A.chunks[0] > 1) {                  // one chunk holds every pass: decode it once
-    const k = `${A.path}:${cycle}`
-    if (!natWhole.has(k)) natWhole.set(k, zarr.get(A, [null, cycle, null, null]).catch((e) => { natWhole.delete(k); throw e }))
-    const all = await natWhole.get(k), rows = A.shape[2]
+  if (A.chunks[0] > 1) {                  // chunks hold every pass: only the bands this tile's lines fall in
+    if (r1 <= w.r0) return { data, shape: [w.t1 - w.t0, nr, nx] }
+    const B = A.chunks[2], b0 = Math.floor(w.r0 / B), b1 = Math.floor((r1 - 1) / B)
+    const got = await Promise.all(Array.from({ length: b1 - b0 + 1 }, (_, i) => natBand(A, cycle, b0 + i)))
     for (let i = 0; i < w.t1 - w.t0; i++) {
       const p = natMeta.tp[w.d * NAT_NT + w.t0 + i]
       if (passes && !passes.has(p)) continue
-      data.set(all.data.subarray((p * rows + w.r0) * nx, (p * rows + r1) * nx), i * nr * nx)
+      for (let b = b0; b <= b1; b++) {
+        const g = got[b - b0], nb = g.shape[1], ra = Math.max(w.r0, b * B), rb = Math.min(r1, b * B + nb)
+        if (rb > ra) data.set(g.data.subarray((p * nb + ra - b * B) * nx, (p * nb + rb - b * B) * nx), (i * nr + ra - w.r0) * nx)
+      }
     }
     return { data, shape: [w.t1 - w.t0, nr, nx] }
   }
@@ -1733,6 +1753,13 @@ async function showNative(cycle = +cycleSel.value, entries = byCycle.get(cycle) 
   // only read when a tile loads (a cycle visited again had tiles with no
   // centres, so passes went missing). Their bytes stay in memory (memoStore).
   for (const k of natTiles.keys()) if (k.split(':')[1] !== String(cycle)) natTiles.delete(k)
+  // decoded whole-cycle levels and centres are kept for this cycle and its
+  // neighbours only (~30 MB per array and cycle at ov64): they used to stay
+  // for every cycle visited, which a phone can't hold
+  const near = (c) => Math.abs(c - cycle) <= 1
+  for (const k of natWhole.keys()) if (!near(+k.split(':').at(-2))) natWhole.delete(k)
+  for (const c of natC128Req.keys()) if (!near(c)) { natC128Req.delete(c); natC128.delete(c) }
+  for (const k of natExtents.keys()) if (!near(+k.split(':')[1])) natExtents.delete(k)
   el('readout').textContent = 'click swath for value'
   el('meta').textContent = ''
   render(); saveUrl()
@@ -1776,10 +1803,24 @@ function natCellPx(w) {
 // Tiles of the finest level (ov2) whose cells are over NAT_NATIVE_PX pixels get native chunks (nat).
 function natWanted(view, dirs) {
   const some = (w) => { for (let t = w.t0; t < w.t1; t++) if (nat.byPass.has(natPass(w.d, t))) return true; return false }
-  const reads = (w) => {
-    if (w.f === 128 || natGet(w)) return 0
+  // reads a set of tiles would start: one per pass of each tile at a level
+  // stored per pass; one per band (shared by every tile in it) at a level
+  // whose chunks hold every pass
+  const cost = (tiles) => {
     let n = 0
-    for (let t = w.t0; t < w.t1; t++) if (nat.byPass.has(natPass(w.d, t))) n++
+    const bands = new Set()
+    for (const w of tiles) {
+      if (natGet(w)) continue
+      const B = natMeta.lv[w.f].band
+      if (B) {
+        for (let b = Math.floor(w.r0 / B); b * B < w.r1; b++) {
+          const k = `${w.f}:${b}`
+          if (!bands.has(k)) { bands.add(k); n++ }
+        }
+        continue
+      }
+      for (let t = w.t0; t < w.t1; t++) if (nat.byPass.has(natPass(w.d, t))) n++
+    }
     return n
   }
   const pick = (lim) => {
@@ -1800,7 +1841,7 @@ function natWanted(view, dirs) {
   // cells of at most 1.5 points; coarser (2x per step) while the view
   // would start more than NAT_MAX_READS reads
   let lim = 1.5, out = pick(lim)
-  while (lim < 200 && out.reduce((s, w) => s + reads(w), 0) > NAT_MAX_READS) out = pick(lim *= 2)
+  while (lim < 200 && cost(out) > NAT_MAX_READS) out = pick(lim *= 2)
   nat.lim = lim
   return out
 }
@@ -1860,10 +1901,7 @@ function natPrefetchCycles() {
     if (!byCycle.has(c)) continue
     natC128Load(c).catch(() => {})
     for (const n of VARS[nat.varName].src) {
-      ovArr(`ov128/${n}`).then((A) => {
-        const k = `${A.path}:${c}`
-        if (!natWhole.has(k)) natWhole.set(k, zarr.get(A, [null, c, null, null]).catch((e) => { natWhole.delete(k); throw e }))
-      }).catch(() => {})
+      ovArr(`ov128/${n}`).then((A) => natBand(A, c, 0)).catch(() => {})
     }
   }
 }
