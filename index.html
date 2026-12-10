@@ -11,6 +11,8 @@
   #map { position: absolute; inset: 0; }
   /* globe view: black space around the sphere; the stars are drawn by stars.js */
   #map.globe-space { background-color: #05060d; }
+  /* polar stereographic view: a separate deck.gl canvas drawn over the map */
+  #polar { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; display: none; background: #0a1838; }
   #panel {
     position: absolute; top: 10px; left: 10px; z-index: 10;
     background: rgba(0,0,0,.75); color: #eee; padding: 10px 12px;
@@ -139,6 +141,7 @@
 </head>
 <body>
 <div id="map"></div>
+<canvas id="polar"></canvas>
 <svg id="ruler-svg"></svg>
 <div id="aoi" hidden>
   <span id="aoi-tr" class="aoi-label"></span><span id="aoi-bl" class="aoi-label"></span>
@@ -234,6 +237,7 @@
     <div class="row" id="projrow">
       <button type="button" id="proj-mercator" class="projbtn active">Mercator</button>
       <button type="button" id="proj-globe" class="projbtn">Globe</button>
+      <button type="button" id="proj-polarn" class="projbtn">Polar</button>
     </div>
   </label>
   <label>colormap
@@ -318,6 +322,8 @@
 </script>
 <script type="module">
 import maplibregl from 'https://esm.sh/maplibre-gl@5.24.0'
+import { Deck, OrthographicView } from 'https://esm.sh/@deck.gl/core@9.4.0?deps=@luma.gl/core@9.4.2,@luma.gl/engine@9.4.2,@luma.gl/shadertools@9.4.2,@luma.gl/webgl@9.4.2'
+import { PathLayer } from 'https://esm.sh/@deck.gl/layers@9.4.0?deps=@deck.gl/core@9.4.0,@luma.gl/core@9.4.2,@luma.gl/engine@9.4.2,@luma.gl/shadertools@9.4.2,@luma.gl/webgl@9.4.2'
 import { MapboxOverlay } from 'https://esm.sh/@deck.gl/mapbox@9.4.0?deps=@deck.gl/core@9.4.0,@luma.gl/core@9.4.2,@luma.gl/engine@9.4.2,@luma.gl/shadertools@9.4.2,@luma.gl/webgl@9.4.2'
 import * as zarr from 'https://esm.sh/zarrita@0.7.5'      // same version zarr-layer loads
 import { IcechunkStore } from 'https://esm.sh/icechunk-js@0.6.0'
@@ -692,21 +698,76 @@ function applyVarDefaults(onLoad = false) {
 }
 
 const projMerc = el('proj-mercator'), projGlobe = el('proj-globe')
-let curProj = params.get('proj') === 'globe' ? 'globe' : 'mercator'
+const projPolarN = el('proj-polarn')
+let curProj = ['globe', 'polarn', 'polars'].includes(params.get('proj')) ? params.get('proj') : 'mercator'
+const isPolar = () => curProj === 'polarn' || curProj === 'polars'
+
+// ---------- polar stereographic (deck.gl OrthographicView) ----------
+// A separate canvas: MapLibre has no polar projection, so the swaths are drawn
+// by a standalone Deck. SwathLayer is unchanged; each block's vertices are
+// re-projected from lon/lat to stereographic metres (true at the pole), the
+// data texture is shared. The basemap is not drawn here, only a graticule.
+const SR = 6371000
+function stereo(lon, lat, south) {
+  const rho = 2 * SR * Math.tan(Math.PI / 4 - ((south ? -lat : lat) * Math.PI) / 360)
+  const a = (lon * Math.PI) / 180
+  return [rho * Math.sin(a), (south ? 1 : -1) * rho * Math.cos(a)]
+}
+const stereoCache = new WeakMap()    // blocks array -> { n: ..., s: ... } re-projected blocks
+function stereoBlocks(blocks, south) {
+  let c = stereoCache.get(blocks)
+  if (!c) stereoCache.set(blocks, c = {})
+  const k = south ? 's' : 'n'
+  return c[k] ??= blocks.map((b) => {
+    const pos = new Float32Array(b.positions.length)
+    for (let i = 0; i < pos.length; i += 2) {
+      const [x, y] = stereo(b.positions[i], b.positions[i + 1], south)
+      pos[i] = Number.isFinite(x) ? x : 0; pos[i + 1] = Number.isFinite(y) ? y : 0
+    }
+    return { ...b, positions: pos }
+  })
+}
+let deck = null
+const polarCanvas = el('polar')
+function getDeck() {
+  deck ??= new Deck({
+    canvas: polarCanvas, width: '100%', height: '100%', views: new OrthographicView({ flipY: false }),
+    initialViewState: { target: [0, 0, 0], zoom: -13.3 }, controller: true, layers: [],
+  })
+  return deck
+}
+function graticule(south) {
+  const g = [], sg = south ? -1 : 1
+  for (const la of [50, 60, 70, 80]) g.push({ path: Array.from({ length: 361 }, (_, k) => stereo(k - 180, sg * la, south)) })
+  for (let lo = -180; lo < 180; lo += 30) g.push({ path: [stereo(lo, sg * 50, south), stereo(lo, sg * 90, south)] })
+  return g
+}
+const grats = {}
 function setProjection(type) {
+  const wasPolar = isPolar()
   curProj = type
-  map.setProjection({ type })
-  map.getContainer().classList.toggle('globe-space', type === 'globe')
-  map.setLayoutProperty('bg', 'visibility', type === 'globe' ? 'none' : 'visible')
+  const polar = isPolar()
+  // the map keeps running under the polar canvas (the native views choose what to
+  // load from its viewport), as a globe over the pole
+  map.setProjection({ type: type === 'mercator' ? 'mercator' : 'globe' })
+  map.getContainer().classList.toggle('globe-space', type !== 'mercator')
+  map.setLayoutProperty('bg', 'visibility', type === 'mercator' ? 'visible' : 'none')
   stars.setEnabled(type === 'globe')
+  polarCanvas.style.display = polar ? 'block' : 'none'
+  if (polar) {
+    getDeck().setProps({ initialViewState: { target: [0, 0, 0], zoom: -13.3 } })
+    map.jumpTo({ center: [0, type === 'polarn' ? 90 : -90], zoom: 2, pitch: 0, bearing: 0 })
+  } else if (wasPolar) deck?.setProps({ layers: [] })
   projMerc.classList.toggle('active', type === 'mercator')
   projGlobe.classList.toggle('active', type === 'globe')
+  projPolarN.classList.toggle('active', type === 'polarn')
   render()
   if (natOn()) natUpdate()                     // cell sizes on screen change
   saveUrl()
 }
 projMerc.onclick = () => setProjection('mercator')
 projGlobe.onclick = () => setProjection('globe')
+projPolarN.onclick = () => setProjection('polarn')
 
 function cbar() {
   const stops = COLORMAPS[cmapSel.value]
@@ -910,6 +971,20 @@ function render() {
       layers.push(new SwathLayer({ id: `${p.name}-${s}`, blocks: p.blocks, lonShift: s, opacity, clim, cmap, ...d3 }))
     }
   }
+  if (isPolar()) {
+    // one copy per part, no lon shifts, no 3D (flat orthographic view); culling off
+    // because stereographic mirrors the lon/lat winding
+    const south = curProj === 'polars'
+    overlay.setProps({ layers: [] })
+    grats[curProj] ??= graticule(south)
+    getDeck().setProps({ layers: [
+      new PathLayer({ id: 'grat', data: grats[curProj], getPath: (d) => d.path, getColor: [255, 255, 255, 90], getWidth: 1, widthUnits: 'pixels' }),
+      ...parts.map((p) => new SwathLayer({ id: `${p.name}-polar`, blocks: stereoBlocks(p.blocks, south), opacity, clim, cmap,
+        parameters: { cullMode: 'none', depthCompare: 'always' } })),
+    ] })
+    return
+  }
+  deck?.setProps({ layers: [] })
   overlay.setProps({ layers })
 }
 
@@ -2210,7 +2285,7 @@ function saveUrl(entry = shown.length === 1 && !isDay() ? shown[0].entry : null)
   if (flowBox.checked && !VARS[varSel.value].vector) q.set('flow', '1'); else q.delete('flow')
   q.set('view', viewSel.value)
   q.set('lon', c.lng.toFixed(3)); q.set('lat', c.lat.toFixed(3)); q.set('zoom', map.getZoom().toFixed(2))
-  if (curProj === 'globe') q.set('proj', 'globe'); else q.delete('proj')
+  if (curProj !== 'mercator') q.set('proj', curProj); else q.delete('proj')
   if (elev) q.set('3d', elev); else q.delete('3d')
   if (map.getPitch() > 0.5) q.set('pitch', map.getPitch().toFixed(0)); else q.delete('pitch')
   if (Math.abs(map.getBearing()) > 0.5) q.set('bearing', map.getBearing().toFixed(0)); else q.delete('bearing')
@@ -3241,7 +3316,7 @@ el('fig-go').onclick = figGo
 // ---------- start ----------
 applyVarDefaults(true)
 showFlowRow()
-if (curProj === 'globe') setProjection('globe')
+if (curProj !== 'mercator') setProjection(curProj)
 // the linked cycle, else the newest; the linked pass, else the cycle's first
 cycleSel.value = byCycle.has(+params.get('cycle')) ? +params.get('cycle') : Math.max(...byCycle.keys())
 fillPasses(cycleSel.value)
