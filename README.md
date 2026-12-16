@@ -2,6 +2,10 @@
 
 Live: <https://originaljsx.github.io/swot-viewer/>
 
+Cal/Val phase (cycles 474-578, 1-day orbit): <https://originaljsx.github.io/swot-viewer/calval/>,
+the same page showing only those cycles (`calval/index.html` is a copy of `index.html`).
+It reads a test store with cycles 500 and 501 for now.
+
 The SWOT L3 LR SSH Unsmoothed v3.0 viewer: every pass on its native 250 m
 swath grid, with map levels for zoomed-out views, read from one Icechunk
 store (`SWOT_L3_LR_SSH_Unsmoothed_v3.icechunk`). This repo holds only the published viewer files. The source,

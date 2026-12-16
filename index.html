@@ -2,6 +2,8 @@
 <html>
 <head>
 <meta charset="utf-8" />
+<!-- /calval/ is this same page (Cal/Val cycles only); its files are one folder up -->
+<script>if (location.pathname.includes('/calval/')) document.write('<base href="../">')</script>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>SWOT L3 250 m Viewer</title>
 <!-- esm.sh (same origin as the JS imports below); unpkg trips Edge Tracking Prevention -->
@@ -416,7 +418,13 @@ const currentText = (u, v) => Number.isFinite(u) && Number.isFinite(v)
   : 'current no data\n'
 
 const params = new URLSearchParams(location.search)
+// the /calval/ page shows only the Cal/Val cycles (474-578, 1-day orbit), the main page only the science ones
+const CALVAL = location.pathname.includes('/calval/')
 const el = (id) => document.getElementById(id)
+if (CALVAL) {
+  document.title = 'SWOT L3 250 m Viewer: Cal/Val'
+  el('apptitle').textContent = 'SWOT L3 Unsmoothed 250 m, Cal/Val'
+}
 if (L2) {                                 // the Data tab (download, figure) is for L3's file layout
   document.title = 'SWOT L2 250 m Viewer (test)'
   el('apptitle').textContent = 'SWOT L2 Unsmoothed 250 m (test)'
@@ -430,7 +438,9 @@ if (L2) {                                 // the Data tab (download, figure) is 
 // and its map levels ov2 ... ov128 (tools/build_multiscales.py).
 // num_lines[pass, cycle] > 0 marks a slot that holds a pass. ?store= reads
 // another repo (?ovs= another map-level repo).
-const STORE = params.get('store') ?? 'https://d1ef9node0gwi2.cloudfront.net/zarr/SWOT_L3_LR_SSH_Unsmoothed_v3.icechunk'
+// /calval/ reads a test store (cycles 500, 501) until the Cal/Val cycles are in the main one
+const STORE = params.get('store') ?? 'https://d1ef9node0gwi2.cloudfront.net/' + (CALVAL
+  ? 'test/SWOT_L3_LR_SSH_Unsmoothed_v3_calval.icechunk' : 'zarr/SWOT_L3_LR_SSH_Unsmoothed_v3.icechunk')
 const NX = 519
 
 // neighbouring byte ranges of one file (inner chunks of a shard, gaps up to
@@ -458,12 +468,19 @@ const PASSES = await (async () => {
   for (let p = 0; p < np_; p++) {
     for (let c = 0; c < nc; c++) {
       const i = p * nc + c
-      if (nl.data[i] > 0) out.push({ pass: p, cycle: c, num_lines: nl.data[i],
+      if (nl.data[i] > 0 && (c >= 474) === CALVAL) out.push({ pass: p, cycle: c, num_lines: nl.data[i],
                                      time_start: ts.data[i], temporality: TEMPORALITY[tp.data[i]] })
     }
   }
   return out.sort((a, b) => a.time_start - b.time_start)
 })()
+if (!PASSES.length) {
+  el('meta').textContent = `no ${CALVAL ? 'Cal/Val' : 'science'} cycles in this store yet`
+  throw new Error('no passes to show')
+}
+// the science pass beside each Cal/Val pass: { pass, km }, by Cal/Val pass number
+const SCIENCE = CALVAL ? await Promise.all(['science_pass', 'science_pass_offset_km'].map(async (k) => zarr.get(await arr(k))))
+  .then(([p, km]) => Array.from(p.data, (s, i) => ({ pass: s, km: km.data[i] }))) : []
 const key = (p) => `${p.cycle}:${p.pass}`
 const BY_KEY = new Map(PASSES.map((p) => [key(p), p]))
 const byCycle = new Map()
@@ -2142,7 +2159,8 @@ function fillPasses(cycle) {
   }
   passSlider.max = byCycle.get(+cycle).length - 1
 }
-const passLabel = (p) => `pass ${p.pass}, cycle ${p.cycle}, ${fmt(p.time_start).slice(0, 16)}`
+const beside = (p) => (SCIENCE[p.pass]?.pass ? ` (science ${SCIENCE[p.pass].pass}, ${SCIENCE[p.pass].km.toFixed(0)} km away)` : '')
+const passLabel = (p) => `pass ${p.pass}${beside(p)}, cycle ${p.cycle}, ${fmt(p.time_start).slice(0, 16)}`
 passSlider.oninput = () => { el('passval').textContent = passLabel(cyclePasses()[+passSlider.value]) }
 passSlider.onchange = () => show(cyclePasses()[+passSlider.value])
 function show(entry) {
@@ -2216,7 +2234,7 @@ function saveUrl(entry = shown.length === 1 && !isDay() ? shown[0].entry : null)
   if (Math.abs(map.getBearing()) > 0.5) q.set('bearing', map.getBearing().toFixed(0)); else q.delete('bearing')
   if (tsPt) q.set('ts', `${tsPt.lat.toFixed(5)},${tsPt.lon.toFixed(5)}`); else q.delete('ts')
   if (marker) { const m = marker.getLngLat(); q.set('mark', `${m.lat.toFixed(5)},${m.lng.toFixed(5)}`) } else q.delete('mark')
-  history.replaceState(null, '', `?${q}`)
+  history.replaceState(null, '', `${location.pathname}?${q}`)
 }
 map.on('moveend', () => saveUrl())
 
@@ -2857,7 +2875,7 @@ async function dlOverview(e, b) {
 const TRACK_HALF_KM = 68, TRACK_SURE_KM = 61.5
 let tracks = null, tracksLoading = null
 function loadTracks() {
-  tracksLoading ??= fetch(new URL('pass_tracks.bin', import.meta.url)).then((r) => r.arrayBuffer()).then((buf) => {
+  tracksLoading ??= fetch(new URL(CALVAL ? 'pass_tracks_calval.bin' : 'pass_tracks.bin', import.meta.url)).then((r) => r.arrayBuffer()).then((buf) => {
     const v = new Int16Array(buf), out = []
     for (let i = 0; i < v.length;) {
       const n = v[i++], lat = new Float32Array(n), lon = new Float32Array(n)
@@ -3242,8 +3260,11 @@ el('fig-go').onclick = figGo
 applyVarDefaults(true)
 showFlowRow()
 if (curProj === 'globe') setProjection('globe')
-// the linked cycle, else the newest; the linked pass, else the cycle's first
-cycleSel.value = byCycle.has(+params.get('cycle')) ? +params.get('cycle') : Math.max(...byCycle.keys())
+// the linked cycle, else the newest (Cal/Val: the newest of the fullest ones, the last has 4 passes);
+// the linked pass, else the cycle's first
+const fullest = Math.max(...[...byCycle.values()].map((ps) => ps.length))
+cycleSel.value = byCycle.has(+params.get('cycle')) ? +params.get('cycle')
+  : Math.max(...[...byCycle.keys()].filter((c) => !CALVAL || byCycle.get(c).length === fullest))
 fillPasses(cycleSel.value)
 passSel.value = key(BY_KEY.get(`${cycleSel.value}:${params.get('pass')}`) ?? byCycle.get(+cycleSel.value)[0])
 showView()
