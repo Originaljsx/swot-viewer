@@ -977,7 +977,7 @@ const viewSel = el('viewsel')
 const OLD_VIEWS = { _cyc: 'nat_both', _cyc_asc: 'nat_asc', _cyc_desc: 'nat_desc', _both_desc: 'nat_both', _both_asc: 'nat_both' }
 if (OLD_VIEWS[params.get('view')]) params.set('view', OLD_VIEWS[params.get('view')])
 const VIEWS = [...viewSel.options].map((o) => o.value)
-viewSel.value = VIEWS.includes(params.get('view')) ? params.get('view') : 'nat_asc'   // default: ascending passes of the newest cycle
+viewSel.value = VIEWS.includes(params.get('view')) ? params.get('view') : CALVAL ? 'nat_both' : 'nat_asc'   // default: ascending passes of the newest cycle; Cal/Val: all passes
 const DAY_VIEWS = { '1day': 1, '3day': 3 }      // view -> days in the window
 const isDay = () => !!DAY_VIEWS[viewSel.value]
 const nDays = () => DAY_VIEWS[viewSel.value] ?? 1
